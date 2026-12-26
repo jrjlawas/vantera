@@ -92,9 +92,24 @@ export interface WorkOrderStatusOption {
   isActive: boolean;
 }
 
+export interface ServiceCounterFieldConfig {
+  showCustomerType: boolean;
+  showCompanyName: boolean;
+  showContactNumber: boolean;
+  showEmailAddress: boolean;
+  showCustomerReference: boolean;
+  showServiceCategory: boolean;
+  showServiceSummary: boolean;
+  showServiceDetails: boolean;
+  allowMultipleServiceItems: boolean;
+  showItemFee: boolean;
+  showDiscount: boolean;
+  allowOnlinePayment: boolean;
+}
+
 export interface DynamicFormVersion {
   id: string;
-  targetModule: 'work_requests' | 'work_orders';
+  targetModule: 'work_requests' | 'work_orders' | 'service_counter';
   categoryId?: string; // null/undefined for global form
   versionNumber: number;
   status: 'Draft' | 'Validation' | 'Pending Review' | 'Published' | 'Archived';
@@ -110,6 +125,7 @@ export interface DynamicFormVersion {
     showCompletionNotes: boolean;
   };
   workOrderStatuses?: WorkOrderStatusOption[];
+  serviceCounterFields?: ServiceCounterFieldConfig;
   sections: {
     id: string;
     title: string;

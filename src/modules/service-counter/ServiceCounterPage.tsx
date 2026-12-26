@@ -19,9 +19,10 @@ import {
   TextField,
   Typography,
 } from '@mui/material';
-import { Add, Payments, Storefront, DeleteOutline } from '@mui/icons-material';
+import { Add, Payments, Storefront, DeleteOutline, Tune } from '@mui/icons-material';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { collection, doc, getDoc, getDocs, limit, orderBy, query, where } from 'firebase/firestore';
+import { useNavigate } from 'react-router-dom';
 import { db } from '@/services/firebase/config';
 import {
   createServiceCounterTransaction,
@@ -31,17 +32,24 @@ import {
 import { PaymentMethod, ServiceCounterTransaction, WorkRequestCategory } from '@/types/work';
 import { DynamicFieldDefinition, DynamicFormVersion } from '@/types/dynamicFields';
 import { DynamicFormRenderer } from '@/components/forms/DynamicFormRenderer';
+import { MaskedPhoneField } from '@/components/forms/MaskedPhoneField';
+import { EmailField } from '@/components/forms/EmailField';
+import { MoneyField } from '@/components/forms/MoneyField';
 import { HalfA4ReceiptDialog, ReceiptViewData } from '@/components/dialogs/HalfA4ReceiptDialog';
 import { useAuthStore } from '@/stores/authStore';
 import { useUiStore } from '@/stores/uiStore';
-import { formatMoney, getCurrencySymbol } from '@/utils/currency';
+import { formatMoney } from '@/utils/currency';
 
 export const ServiceCounterPage: React.FC = () => {
   const queryClient = useQueryClient();
-  const { profile } = useAuthStore();
+  const navigate = useNavigate();
+  const { profile, hasPermission } = useAuthStore();
   const { businessProfile } = useUiStore();
+  const canConfigFields =
+    hasPermission('workflow_management', 'configure_fields', 'Manage') ||
+    hasPermission('workflow_management', 'configure_fields', 'Edit') ||
+    hasPermission('workflow_management', 'dynamic_fields', 'Manage');
   const currency = businessProfile.currency || 'USD';
-  const sym = getCurrencySymbol(currency);
 
   const [idempotencyKey, setIdempotencyKey] = useState(() => crypto.randomUUID());
   const [submitting, setSubmitting] = useState(false);
@@ -103,6 +111,30 @@ export const ServiceCounterPage: React.FC = () => {
       return snap.exists() ? (snap.data() as DynamicFormVersion) : null;
     },
   });
+
+  const { data: scFormConfig } = useQuery({
+    queryKey: ['service-counter-form-config'],
+    queryFn: async () => {
+      const snap = await getDoc(doc(db, 'dynamicFormVersions', 'service_counter_default'));
+      return snap.exists() ? (snap.data() as DynamicFormVersion) : null;
+    },
+  });
+
+  const scFields = {
+    showCustomerType: true,
+    showCompanyName: true,
+    showContactNumber: true,
+    showEmailAddress: true,
+    showCustomerReference: false,
+    showServiceCategory: true,
+    showServiceSummary: true,
+    showServiceDetails: true,
+    allowMultipleServiceItems: true,
+    showItemFee: true,
+    showDiscount: true,
+    allowOnlinePayment: true,
+    ...(scFormConfig?.serviceCounterFields ?? {}),
+  };
 
   const { data: activeGateways = [] } = useQuery({
     queryKey: ['active-payment-gateways'],
@@ -212,10 +244,16 @@ export const ServiceCounterPage: React.FC = () => {
     setError(null);
     setSubmitting(true);
     try {
-      const normalizedItems = form.serviceItems.map((it) => ({
-        ...it,
-        categoryId: it.categoryId || categories[0]?.id || '',
-      }));
+      const normalizedItems = form.serviceItems.map((it) => {
+        const catId = it.categoryId || categories[0]?.id || '';
+        const catName = categories.find((c) => c.id === catId)?.name || 'General Service';
+        return {
+          ...it,
+          categoryId: catId,
+          title: it.title.trim() || catName,
+          description: it.description.trim() || 'Service Counter Intake',
+        };
+      });
       const firstItem = normalizedItems[0];
       const res = await createServiceCounterTransaction(
         {
@@ -270,13 +308,24 @@ export const ServiceCounterPage: React.FC = () => {
 
   return (
     <Box sx={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
-      <Box>
-        <Typography variant="h5" fontWeight={700}>
-          Service Counter
-        </Typography>
-        <Typography variant="body2" color="text.secondary">
-          Walk-in customer intake, Cash &amp; Online payment processing, linked Work Request creation, and QR receipting.
-        </Typography>
+      <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 2 }}>
+        <Box>
+          <Typography variant="h5" fontWeight={700}>
+            Service Counter
+          </Typography>
+          <Typography variant="body2" color="text.secondary">
+            Walk-in customer intake, Cash &amp; Online payment processing, linked Work Request creation, and QR receipting.
+          </Typography>
+        </Box>
+        {canConfigFields && (
+          <Button
+            variant="outlined"
+            startIcon={<Tune />}
+            onClick={() => navigate('/admin/dynamic-fields?tab=service_counter')}
+          >
+            Configure Fields
+          </Button>
+        )}
       </Box>
 
       {error && <Alert severity="error">{error}</Alert>}
@@ -289,22 +338,24 @@ export const ServiceCounterPage: React.FC = () => {
                 1. Walk-In Customer Information
               </Typography>
               <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr' }, gap: 2 }}>
-                <TextField
-                  select
-                  label="Customer Type"
-                  value={form.customerType}
-                  onChange={(e) => setForm({ ...form, customerType: e.target.value as 'Individual' | 'Company' })}
-                >
-                  <MenuItem value="Individual">Individual</MenuItem>
-                  <MenuItem value="Company">Company</MenuItem>
-                </TextField>
+                {scFields.showCustomerType && (
+                  <TextField
+                    select
+                    label="Customer Type"
+                    value={form.customerType}
+                    onChange={(e) => setForm({ ...form, customerType: e.target.value as 'Individual' | 'Company' })}
+                  >
+                    <MenuItem value="Individual">Individual</MenuItem>
+                    <MenuItem value="Company">Company</MenuItem>
+                  </TextField>
+                )}
                 <TextField
                   label="Customer Name"
                   required
                   value={form.customerName}
                   onChange={(e) => setForm({ ...form, customerName: e.target.value })}
                 />
-                {form.customerType === 'Company' && (
+                {scFields.showCompanyName && form.customerType === 'Company' && (
                   <TextField
                     label="Company Name"
                     required
@@ -312,18 +363,28 @@ export const ServiceCounterPage: React.FC = () => {
                     onChange={(e) => setForm({ ...form, companyName: e.target.value })}
                   />
                 )}
-                <TextField
-                  label="Contact Number"
-                  required
-                  value={form.contactNumber}
-                  onChange={(e) => setForm({ ...form, contactNumber: e.target.value })}
-                />
-                <TextField
-                  label="Email Address (Optional)"
-                  type="email"
-                  value={form.emailAddress}
-                  onChange={(e) => setForm({ ...form, emailAddress: e.target.value })}
-                />
+                {scFields.showContactNumber && (
+                  <MaskedPhoneField
+                    label="Mobile / Contact Number"
+                    required
+                    value={form.contactNumber}
+                    onChange={(val) => setForm({ ...form, contactNumber: val })}
+                  />
+                )}
+                {scFields.showEmailAddress && (
+                  <EmailField
+                    label="Email Address (Optional)"
+                    value={form.emailAddress}
+                    onChange={(val) => setForm({ ...form, emailAddress: val })}
+                  />
+                )}
+                {scFields.showCustomerReference && (
+                  <TextField
+                    label="Customer Reference Number"
+                    value={form.customerReferenceNumber}
+                    onChange={(e) => setForm({ ...form, customerReferenceNumber: e.target.value })}
+                  />
+                )}
               </Box>
 
               <Divider />
@@ -332,9 +393,11 @@ export const ServiceCounterPage: React.FC = () => {
                 <Typography variant="h6" fontWeight={700}>
                   2. Service Request Details (Shared Form Config)
                 </Typography>
-                <Button size="small" variant="outlined" startIcon={<Add />} onClick={addServiceItem}>
-                  Add Service Item
-                </Button>
+                {scFields.allowMultipleServiceItems && (
+                  <Button size="small" variant="outlined" startIcon={<Add />} onClick={addServiceItem}>
+                    Add Service Item
+                  </Button>
+                )}
               </Box>
 
               {form.serviceItems.map((item, idx) => (
@@ -353,44 +416,62 @@ export const ServiceCounterPage: React.FC = () => {
                     )}
                   </Box>
 
-                  <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '2fr 1fr' }, gap: 2 }}>
-                    <TextField
-                      select
-                      label="Service Category"
-                      value={item.categoryId || categories[0]?.id || ''}
-                      onChange={(e) => updateServiceItem(item.id, { categoryId: e.target.value })}
-                      required
+                  {(scFields.showServiceCategory || scFields.showItemFee) && (
+                    <Box
+                      sx={{
+                        display: 'grid',
+                        gridTemplateColumns: {
+                          xs: '1fr',
+                          sm: scFields.showServiceCategory && scFields.showItemFee ? '2fr 1fr' : '1fr',
+                        },
+                        gap: 2,
+                      }}
                     >
-                      {categories
-                        .filter((c) => c.isActive)
-                        .map((c) => (
-                          <MenuItem key={c.id} value={c.id}>
-                            {c.name}
-                          </MenuItem>
-                        ))}
-                    </TextField>
-                    <TextField
-                      label={`Item Fee (${sym.trim()})`}
-                      type="number"
-                      value={item.serviceFee}
-                      onChange={(e) => updateServiceItem(item.id, { serviceFee: Number(e.target.value) })}
-                    />
-                  </Box>
+                      {scFields.showServiceCategory && (
+                        <TextField
+                          select
+                          label="Service Category"
+                          value={item.categoryId || categories[0]?.id || ''}
+                          onChange={(e) => updateServiceItem(item.id, { categoryId: e.target.value })}
+                          required
+                        >
+                          {categories
+                            .filter((c) => c.isActive)
+                            .map((c) => (
+                              <MenuItem key={c.id} value={c.id}>
+                                {c.name}
+                              </MenuItem>
+                            ))}
+                        </TextField>
+                      )}
+                      {scFields.showItemFee && (
+                        <MoneyField
+                          label="Item Fee"
+                          value={item.serviceFee}
+                          onChange={(val) => updateServiceItem(item.id, { serviceFee: val })}
+                        />
+                      )}
+                    </Box>
+                  )}
 
-                  <TextField
-                    label="Service Summary / Title"
-                    required
-                    value={item.title}
-                    onChange={(e) => updateServiceItem(item.id, { title: e.target.value })}
-                  />
-                  <TextField
-                    label="Details"
-                    required
-                    multiline
-                    rows={2}
-                    value={item.description}
-                    onChange={(e) => updateServiceItem(item.id, { description: e.target.value })}
-                  />
+                  {scFields.showServiceSummary && (
+                    <TextField
+                      label="Service Summary / Title"
+                      required
+                      value={item.title}
+                      onChange={(e) => updateServiceItem(item.id, { title: e.target.value })}
+                    />
+                  )}
+                  {scFields.showServiceDetails && (
+                    <TextField
+                      label="Details"
+                      required
+                      multiline
+                      rows={2}
+                      value={item.description}
+                      onChange={(e) => updateServiceItem(item.id, { description: e.target.value })}
+                    />
+                  )}
 
                   <DynamicFormRenderer
                     formVersion={wrFormConfig}
@@ -407,22 +488,24 @@ export const ServiceCounterPage: React.FC = () => {
                 3. Fee &amp; Payment
               </Typography>
               <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr 1fr' }, gap: 2 }}>
+                {scFields.showItemFee && (
+                  <MoneyField
+                    label="Service Fee"
+                    value={effectiveServiceFee}
+                    InputProps={{ readOnly: form.serviceItems.length > 1 || computedItemsFee > 0 }}
+                    onChange={(val) => setForm({ ...form, serviceFee: val })}
+                  />
+                )}
+                {scFields.showDiscount && (
+                  <MoneyField
+                    label="Discount"
+                    value={form.discount}
+                    onChange={(val) => setForm({ ...form, discount: val })}
+                  />
+                )}
                 <TextField
-                  label={`Service Fee (${sym.trim()})`}
-                  type="number"
-                  value={effectiveServiceFee}
-                  InputProps={{ readOnly: form.serviceItems.length > 1 || computedItemsFee > 0 }}
-                  onChange={(e) => setForm({ ...form, serviceFee: Number(e.target.value) })}
-                />
-                <TextField
-                  label={`Discount (${sym.trim()})`}
-                  type="number"
-                  value={form.discount}
-                  onChange={(e) => setForm({ ...form, discount: Number(e.target.value) })}
-                />
-                <TextField
-                  label={`Total Due (${sym.trim()})`}
-                  value={totalAmount.toFixed(2)}
+                  label="Total Due"
+                  value={formatMoney(totalAmount, currency)}
                   InputProps={{ readOnly: true }}
                 />
               </Box>
@@ -435,17 +518,18 @@ export const ServiceCounterPage: React.FC = () => {
                   onChange={(e) => setForm({ ...form, paymentMethod: e.target.value as PaymentMethod })}
                 >
                   <MenuItem value="Cash">Cash (Always Available)</MenuItem>
-                  <MenuItem value="Online Payment" disabled={!onlinePaymentEnabled}>
-                    Online Payment {!onlinePaymentEnabled ? '(No Active Gateway)' : ''}
-                  </MenuItem>
+                  {scFields.allowOnlinePayment && (
+                    <MenuItem value="Online Payment" disabled={!onlinePaymentEnabled}>
+                      Online Payment {!onlinePaymentEnabled ? '(No Active Gateway)' : ''}
+                    </MenuItem>
+                  )}
                 </TextField>
 
                 {form.paymentMethod === 'Cash' ? (
-                  <TextField
-                    label={`Cash Received (${sym.trim()})`}
-                    type="number"
+                  <MoneyField
+                    label="Cash Received"
                     value={form.amountReceived}
-                    onChange={(e) => setForm({ ...form, amountReceived: Number(e.target.value) })}
+                    onChange={(val) => setForm({ ...form, amountReceived: val })}
                   />
                 ) : (
                   <TextField
@@ -572,11 +656,10 @@ export const ServiceCounterPage: React.FC = () => {
 
             {settleMethod === 'Cash' ? (
               <>
-                <TextField
-                  label={`Cash Received (${sym.trim()})`}
-                  type="number"
+                <MoneyField
+                  label="Cash Received"
                   value={settleReceived}
-                  onChange={(e) => setSettleReceived(Number(e.target.value))}
+                  onChange={(val) => setSettleReceived(val)}
                 />
                 {settleReceived >= settleTarget.totalAmount && (
                   <Typography variant="body2" color="success.main" fontWeight={600}>

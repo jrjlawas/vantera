@@ -17,6 +17,7 @@ export const PERMISSION_CATALOG: ModulePermissionDefinition[] = [
     features: [
       { feature: 'overview', label: 'Dashboard Overview', actions: ['View', 'Export'] },
       { feature: 'analytics', label: 'Operational Analytics', actions: ['View', 'Export'] },
+      { feature: 'customize_widgets', label: 'Customize Widgets', actions: ['Manage'] },
     ],
   },
   {
@@ -88,6 +89,18 @@ export const PERMISSION_CATALOG: ModulePermissionDefinition[] = [
     features: [
       { feature: 'approval_rules', label: 'Approval Rules & Workflows', actions: ['View', 'Create', 'Edit', 'Delete', 'Manage'] },
       { feature: 'dynamic_fields', label: 'Dynamic Fields & Forms', actions: ['View', 'Create', 'Edit', 'Delete', 'Manage'] },
+      { feature: 'configure_fields', label: 'Configure Fields & Statuses', actions: ['View', 'Edit', 'Manage'] },
+    ],
+  },
+  {
+    module: 'approval_management',
+    label: 'Approval Management',
+    features: [
+      {
+        feature: 'approvals',
+        label: 'Approval Queue & Decisions',
+        actions: ['View', 'Approve', 'Reject', 'Assign', 'Manage'],
+      },
     ],
   },
   {

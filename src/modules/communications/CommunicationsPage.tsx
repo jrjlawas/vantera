@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Autocomplete,
   Avatar,
@@ -26,7 +26,9 @@ import {
   addDoc,
   arrayRemove,
   collection,
+  deleteField,
   doc,
+  getDocs,
   limit,
   onSnapshot,
   orderBy,
@@ -34,6 +36,7 @@ import {
   serverTimestamp,
   updateDoc,
   where,
+  writeBatch,
 } from 'firebase/firestore';
 import { db } from '@/services/firebase/config';
 import { recordAuditLog } from '@/services/operations/auditService';
@@ -58,6 +61,10 @@ export const CommunicationsPage: React.FC = () => {
   const [newConvType, setNewConvType] = useState<ConversationType>('direct');
   const [selectedDmUser, setSelectedDmUser] = useState<UserProfile | null>(null);
   const [selectedGroupUsers, setSelectedGroupUsers] = useState<UserProfile[]>([]);
+  const [nowTick, setNowTick] = useState(() => Date.now());
+  const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const lastTypingWriteRef = useRef<number>(0);
+  const typingTimeoutRef = useRef<number | null>(null);
 
   // Subscribe to active internal users for People list, Direct Messages & Presence
   useEffect(() => {
@@ -85,7 +92,11 @@ export const CommunicationsPage: React.FC = () => {
         const next: Record<string, { state: string; lastSeenMs: number }> = {};
         snap.forEach((d) => {
           const data = d.data();
-          const lastSeenMs = data.lastSeen?.toMillis ? data.lastSeen.toMillis() : Date.now();
+          const lastSeenMs = data.lastSeen?.toMillis
+            ? data.lastSeen.toMillis()
+            : typeof data.clientUpdatedAt === 'number'
+              ? data.clientUpdatedAt
+              : Date.now();
           next[d.id] = { state: data.state ?? 'offline', lastSeenMs };
         });
         setPresenceMap(next);
@@ -98,10 +109,10 @@ export const CommunicationsPage: React.FC = () => {
   const isUserOnline = (uid: string): boolean => {
     const p = presenceMap[uid];
     if (!p || p.state !== 'online') return false;
-    return Date.now() - p.lastSeenMs < 120_000;
+    return Math.abs(Date.now() - p.lastSeenMs) < 300_000;
   };
 
-  // Subscribe to conversations where user is a participant
+  // Subscribe to conversations where user is a participant, sorted by latest activity
   useEffect(() => {
     if (!profile?.uid) return;
     const q = query(
@@ -109,16 +120,32 @@ export const CommunicationsPage: React.FC = () => {
       where('participantUids', 'array-contains', profile.uid),
       limit(50),
     );
+    const getMs = (ts: unknown): number => {
+      if (ts && typeof ts === 'object' && 'toMillis' in ts && typeof (ts as { toMillis: () => number }).toMillis === 'function') {
+        return (ts as { toMillis: () => number }).toMillis();
+      }
+      if (typeof ts === 'string') return new Date(ts).getTime() || 0;
+      return 0;
+    };
     const unsub = onSnapshot(q, (snap) => {
-      const list = snap.docs.map((d) => ({ id: d.id, ...d.data() }) as Conversation);
+      const list = snap.docs
+        .map((d) => ({ id: d.id, ...d.data() }) as Conversation)
+        .sort((a, b) => {
+          const bTime = getMs(b.lastMessageAt) || getMs(b.updatedAt) || getMs(b.createdAt);
+          const aTime = getMs(a.lastMessageAt) || getMs(a.updatedAt) || getMs(a.createdAt);
+          return bTime - aTime;
+        });
       setConversations(list);
-      if (!activeConv && list.length > 0) setActiveConv(list[0]);
+      setActiveConv((prev) => {
+        if (!prev) return list[0] ?? null;
+        return list.find((c) => c.id === prev.id) ?? prev;
+      });
     });
     return () => unsub();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [profile?.uid]);
 
-  // Paginated real-time listener on active conversation messages
+  // Paginated real-time listener on the latest 100 messages of the active conversation
   useEffect(() => {
     if (!activeConv) {
       setMessages([]);
@@ -126,14 +153,85 @@ export const CommunicationsPage: React.FC = () => {
     }
     const q = query(
       collection(db, 'conversations', activeConv.id, 'messages'),
-      orderBy('createdAt', 'asc'),
+      orderBy('createdAt', 'desc'),
       limit(100),
     );
     const unsub = onSnapshot(q, (snap) => {
-      setMessages(snap.docs.map((d) => ({ id: d.id, ...d.data() }) as ChatMessage));
+      const latest = snap.docs.map((d) => ({ id: d.id, ...d.data() }) as ChatMessage).reverse();
+      setMessages(latest);
     });
     return () => unsub();
   }, [activeConv]);
+
+  // Always scroll to the latest message and mark active conversation notifications as read
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    if (!activeConv?.id || !profile?.uid) return;
+    getDocs(
+      query(
+        collection(db, 'inAppNotifications'),
+        where('recipientUid', '==', profile.uid),
+        limit(50),
+      ),
+    )
+      .then((snap) => {
+        const toMark = snap.docs.filter((d) => {
+          const data = d.data();
+          return data.relatedId === activeConv.id && data.isRead === false;
+        });
+        if (toMark.length === 0) return;
+        const batch = writeBatch(db);
+        toMark.forEach((d) => batch.update(d.ref, { isRead: true }));
+        return batch.commit();
+      })
+      .catch(() => {});
+  }, [activeConv?.id, messages.length, profile?.uid]);
+
+  // Periodically refresh typing indicator expiration
+  useEffect(() => {
+    const t = window.setInterval(() => setNowTick(Date.now()), 2000);
+    return () => window.clearInterval(t);
+  }, []);
+
+  const clearTypingIndicator = (convId?: string) => {
+    const targetId = convId ?? activeConv?.id;
+    if (!targetId || !profile?.uid) return;
+    updateDoc(doc(db, 'conversations', targetId), {
+      [`typingUsers.${profile.uid}`]: deleteField(),
+    }).catch(() => {});
+  };
+
+  const handleDraftChange = (val: string) => {
+    setDraftText(val);
+    if (!activeConv || !profile) return;
+
+    if (typingTimeoutRef.current) {
+      window.clearTimeout(typingTimeoutRef.current);
+    }
+
+    if (!val.trim()) {
+      clearTypingIndicator(activeConv.id);
+      return;
+    }
+
+    const now = Date.now();
+    if (now - lastTypingWriteRef.current > 2000) {
+      lastTypingWriteRef.current = now;
+      updateDoc(doc(db, 'conversations', activeConv.id), {
+        [`typingUsers.${profile.uid}`]: { name: profile.firstName, at: now },
+      }).catch(() => {});
+    }
+
+    typingTimeoutRef.current = window.setTimeout(() => {
+      clearTypingIndicator(activeConv.id);
+    }, 4000);
+  };
+
+  const typingParticipants = activeConv?.typingUsers
+    ? Object.entries(activeConv.typingUsers)
+        .filter(([uid, info]) => uid !== profile?.uid && nowTick - info.at < 6000)
+        .map(([, info]) => info.name)
+    : [];
 
   const getConversationTitle = (conv: Conversation): string => {
     if (conv.type === 'direct' && profile) {
@@ -174,6 +272,7 @@ export const CommunicationsPage: React.FC = () => {
     const text = draftText.trim();
     setDraftText('');
     setReplyTarget(null);
+    clearTypingIndicator(activeConv.id);
 
     await addDoc(collection(db, 'conversations', activeConv.id, 'messages'), {
       conversationId: activeConv.id,
@@ -535,7 +634,50 @@ export const CommunicationsPage: React.FC = () => {
                     </Box>
                   </Box>
                 ))}
+                <div ref={messagesEndRef} />
               </Box>
+
+              {typingParticipants.length > 0 && (
+                <Box
+                  sx={{
+                    px: 2,
+                    py: 0.75,
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 1,
+                    color: 'text.secondary',
+                    bgcolor: 'action.hover',
+                  }}
+                >
+                  <Box
+                    sx={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 0.4,
+                      '& span': {
+                        width: 6,
+                        height: 6,
+                        borderRadius: '50%',
+                        bgcolor: 'primary.main',
+                        animation: 'vanteraTypingBounce 1.2s infinite ease-in-out',
+                      },
+                      '& span:nth-of-type(2)': { animationDelay: '0.2s' },
+                      '& span:nth-of-type(3)': { animationDelay: '0.4s' },
+                      '@keyframes vanteraTypingBounce': {
+                        '0%, 80%, 100%': { transform: 'scale(0.6)', opacity: 0.4 },
+                        '40%': { transform: 'scale(1)', opacity: 1 },
+                      },
+                    }}
+                  >
+                    <span />
+                    <span />
+                    <span />
+                  </Box>
+                  <Typography variant="caption" fontWeight={600}>
+                    {typingParticipants.join(', ')} {typingParticipants.length === 1 ? 'is' : 'are'} typing...
+                  </Typography>
+                </Box>
+              )}
 
               {replyTarget && (
                 <Box
@@ -567,7 +709,8 @@ export const CommunicationsPage: React.FC = () => {
                   fullWidth
                   placeholder="Write an internal message..."
                   value={draftText}
-                  onChange={(e) => setDraftText(e.target.value)}
+                  onChange={(e) => handleDraftChange(e.target.value)}
+                  onBlur={() => clearTypingIndicator()}
                 />
                 <Button type="submit" variant="contained" endIcon={<Send />}>
                   Send

@@ -20,6 +20,7 @@ export interface Conversation {
   lastMessageAt?: TimestampLike | string;
   lastMessageBy?: string;
   pinnedMessageIds?: string[];
+  typingUsers?: Record<string, { name: string; at: number }>;
   createdAt: TimestampLike | string;
   updatedAt: TimestampLike | string;
 }

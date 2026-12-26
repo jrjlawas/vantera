@@ -24,6 +24,8 @@ import { db } from '@/services/firebase/config';
 import { authService } from '@/services/authentication/authService';
 import { recordAuditLog } from '@/services/operations/auditService';
 import { provisionUser, updateUser } from '@/services/operations/adminService';
+import { MaskedPhoneField } from '@/components/forms/MaskedPhoneField';
+import { EmailField, isValidEmailAddress } from '@/components/forms/EmailField';
 import { Department, Role, Team, UserProfile, UserStatus } from '@/types/auth';
 import { useAuthStore } from '@/stores/authStore';
 
@@ -146,6 +148,10 @@ export const UsersPage: React.FC = () => {
 
   const handleSave = async () => {
     if (!profile) return;
+    if (!editingUser && !isValidEmailAddress(form.email)) {
+      setError('Please enter a valid work email address.');
+      return;
+    }
     setError(null);
     setSaving(true);
     try {
@@ -340,11 +346,10 @@ export const UsersPage: React.FC = () => {
                 onChange={(e) => setForm({ ...form, username: e.target.value })}
                 required
               />
-              <TextField
+              <EmailField
                 label="Work Email"
-                type="email"
                 value={form.email}
-                onChange={(e) => setForm({ ...form, email: e.target.value })}
+                onChange={(val) => setForm({ ...form, email: val })}
                 required
               />
               <TextField
@@ -355,6 +360,11 @@ export const UsersPage: React.FC = () => {
               />
             </>
           )}
+          <MaskedPhoneField
+            label="Mobile Number"
+            value={form.contactNumber}
+            onChange={(val) => setForm({ ...form, contactNumber: val })}
+          />
           <TextField
             select
             label="Role"

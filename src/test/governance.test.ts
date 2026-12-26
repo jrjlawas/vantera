@@ -7,7 +7,12 @@ vi.mock('@/services/firebase/config', () => ({
   firebaseConfig: {},
 }));
 
-import { evaluateCalculatedFormula, resolveEffectiveRetentionMs } from '@/services/operations/governanceService';
+import {
+  computeOperationalForecast,
+  computeWorkOrderAndDepartmentKpis,
+  evaluateCalculatedFormula,
+  resolveEffectiveRetentionMs,
+} from '@/services/operations/governanceService';
 import { CommunicationRetentionPolicy } from '@/types/communications';
 
 describe('Deterministic Calculated Field Engine', () => {
@@ -69,5 +74,106 @@ describe('Communication Retention Policy Precedence', () => {
     };
     const effective = resolveEffectiveRetentionMs(baseOrg, undefined, stricterChannel);
     expect(effective).toBe(365 * 86_400_000);
+  });
+});
+
+describe('Operational Forecasting Engine', () => {
+  it('computes 30-day projections and upward trend direction', () => {
+    const forecast = computeOperationalForecast(
+      [
+        { date: '2026-12-01', requests: 2, workOrders: 1, revenue: 100, cost: 40 },
+        { date: '2026-12-02', requests: 4, workOrders: 2, revenue: 200, cost: 80 },
+      ],
+      30,
+    );
+    expect(forecast.sampleDays).toBe(2);
+    expect(forecast.dailyAvgRequests).toBe(3);
+    expect(forecast.projectedRequests).toBeGreaterThan(90);
+    expect(forecast.projectedRevenue).toBeGreaterThan(4500);
+    expect(forecast.trendDirection).toBe('up');
+  });
+});
+
+describe('Operational Work Order & Department KPIs', () => {
+  it('computes open, completed, overdue, completion rate, avg resolution, SLA compliance, cost, and department breakdown', () => {
+    const nowMs = new Date('2026-12-26T12:00:00Z').getTime();
+    const res = computeWorkOrderAndDepartmentKpis(
+      [
+        // Completed within SLA (10 hours)
+        {
+          status: 'Completed',
+          departmentId: 'dept-it',
+          createdAt: '2026-12-20T00:00:00Z',
+          actualCompletionDate: '2026-12-20T10:00:00Z',
+          targetCompletionDate: '2026-12-21',
+          totalCost: 150,
+        },
+        // Completed late (30 hours, target was 2026-12-20)
+        {
+          status: 'Closed',
+          departmentId: 'dept-it',
+          createdAt: '2026-12-20T00:00:00Z',
+          actualCompletionDate: '2026-12-21T06:00:00Z',
+          targetCompletionDate: '2026-12-20',
+          totalCost: 250,
+        },
+        // Open & overdue
+        {
+          status: 'In Progress',
+          departmentId: 'dept-fac',
+          createdAt: '2026-12-22T00:00:00Z',
+          targetCompletionDate: '2026-12-24',
+          laborTotal: 80,
+          materialsTotal: 20,
+        },
+        // Open & on track
+        {
+          status: 'Pending',
+          departmentId: 'dept-fac',
+          createdAt: '2026-12-25T00:00:00Z',
+          targetCompletionDate: '2026-12-30',
+          totalCost: 0,
+        },
+      ],
+      [
+        { departmentId: 'dept-it' },
+        { assignedDepartmentId: 'dept-it' },
+        { departmentId: 'dept-fac' },
+      ],
+      { 'dept-it': 'IT Support', 'dept-fac': 'Facilities' },
+      undefined,
+      nowMs,
+    );
+
+    expect(res.openCount).toBe(2);
+    expect(res.completedCount).toBe(2);
+    expect(res.overdueCount).toBe(1);
+    expect(res.completionRate).toBe(50);
+    expect(res.avgResolutionHours).toBe(20);
+    expect(res.slaTrackedCount).toBe(2);
+    expect(res.slaMetCount).toBe(1);
+    expect(res.slaComplianceRate).toBe(50);
+    expect(res.totalCost).toBe(500);
+
+    const itDept = res.byDepartment.find((d) => d.departmentId === 'dept-it');
+    const facDept = res.byDepartment.find((d) => d.departmentId === 'dept-fac');
+    expect(itDept).toMatchObject({
+      departmentName: 'IT Support',
+      workRequests: 2,
+      totalWorkOrders: 2,
+      completedWorkOrders: 2,
+      completionRate: 100,
+      slaComplianceRate: 50,
+      totalCost: 400,
+    });
+    expect(facDept).toMatchObject({
+      departmentName: 'Facilities',
+      workRequests: 1,
+      totalWorkOrders: 2,
+      openWorkOrders: 2,
+      overdueWorkOrders: 1,
+      completionRate: 0,
+      totalCost: 100,
+    });
   });
 });

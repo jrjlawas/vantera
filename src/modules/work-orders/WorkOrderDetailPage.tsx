@@ -24,6 +24,7 @@ import {
   updateWorkOrderExecution,
 } from '@/services/operations/workService';
 import { HalfA4ReceiptDialog, ReceiptViewData } from '@/components/dialogs/HalfA4ReceiptDialog';
+import { MoneyField } from '@/components/forms/MoneyField';
 import { DynamicFormVersion } from '@/types/dynamicFields';
 import { WorkOrder, WorkOrderStatus } from '@/types/work';
 import { useAuthStore } from '@/stores/authStore';
@@ -310,33 +311,30 @@ export const WorkOrderDetailPage: React.FC = () => {
 
               <Box sx={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 1.5 }}>
                 {(woFormConfig?.executionFields?.showLaborCost ?? true) && (
-                  <TextField
-                    label="Labor ($)"
-                    type="number"
+                  <MoneyField
+                    label="Labor"
                     size="small"
                     disabled={!canEdit}
                     value={execState.laborTotal}
-                    onChange={(e) => setExecState({ ...execState, laborTotal: Number(e.target.value) })}
+                    onChange={(val) => setExecState({ ...execState, laborTotal: val })}
                   />
                 )}
                 {(woFormConfig?.executionFields?.showMaterialsCost ?? true) && (
-                  <TextField
-                    label="Materials ($)"
-                    type="number"
+                  <MoneyField
+                    label="Materials"
                     size="small"
                     disabled={!canEdit}
                     value={execState.materialsTotal}
-                    onChange={(e) => setExecState({ ...execState, materialsTotal: Number(e.target.value) })}
+                    onChange={(val) => setExecState({ ...execState, materialsTotal: val })}
                   />
                 )}
                 {(woFormConfig?.executionFields?.showExpensesCost ?? true) && (
-                  <TextField
-                    label="Expenses ($)"
-                    type="number"
+                  <MoneyField
+                    label="Expenses"
                     size="small"
                     disabled={!canEdit}
                     value={execState.expensesTotal}
-                    onChange={(e) => setExecState({ ...execState, expensesTotal: Number(e.target.value) })}
+                    onChange={(val) => setExecState({ ...execState, expensesTotal: val })}
                   />
                 )}
               </Box>

@@ -17,14 +17,19 @@ export const AuthInitializer: React.FC<{ children: React.ReactNode }> = ({ child
     const presRef = doc(db, 'userPresence', profile.uid);
 
     const setOnline = () => {
-      setDoc(presRef, { uid: profile.uid, state: 'online', lastSeen: serverTimestamp() }, { merge: true }).catch(
-        () => {},
-      );
+      setDoc(
+        presRef,
+        { uid: profile.uid, state: 'online', lastSeen: serverTimestamp(), clientUpdatedAt: Date.now() },
+        { merge: true },
+      ).catch(() => {});
     };
     const setOffline = () => {
-      setDoc(presRef, { uid: profile.uid, state: 'offline', lastSeen: serverTimestamp() }, { merge: true }).catch(
-        () => {},
-      );
+      if (!auth.currentUser) return;
+      setDoc(
+        presRef,
+        { uid: profile.uid, state: 'offline', lastSeen: serverTimestamp(), clientUpdatedAt: Date.now() },
+        { merge: true },
+      ).catch(() => {});
     };
 
     setOnline();
@@ -39,7 +44,6 @@ export const AuthInitializer: React.FC<{ children: React.ReactNode }> = ({ child
       window.clearInterval(interval);
       document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('beforeunload', setOffline);
-      setOffline();
     };
   }, [profile?.uid, profile?.status]);
 

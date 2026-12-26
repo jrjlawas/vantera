@@ -15,6 +15,7 @@ import { doc, getDoc, serverTimestamp, writeBatch } from 'firebase/firestore';
 import { useNavigate } from 'react-router-dom';
 import { auth, db } from '@/services/firebase/config';
 import { buildFullAdminPermissions } from '@/constants/permissions';
+import { EmailField } from '@/components/forms/EmailField';
 import { BrandLogo } from '@/components/common/BrandLogo';
 
 export const InitialSetupPage: React.FC = () => {
@@ -219,11 +220,10 @@ export const InitialSetupPage: React.FC = () => {
                 onChange={(e) => setForm({ ...form, username: e.target.value })}
                 required
               />
-              <TextField
+              <EmailField
                 label="Admin Email"
-                type="email"
                 value={form.email}
-                onChange={(e) => setForm({ ...form, email: e.target.value })}
+                onChange={(val) => setForm({ ...form, email: val })}
                 required
               />
               <TextField

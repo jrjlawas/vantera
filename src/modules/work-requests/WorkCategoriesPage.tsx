@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import {
+  Alert,
   Box,
   Button,
   Card,
@@ -158,6 +159,29 @@ export const WorkCategoriesPage: React.FC = () => {
         )}
       </Box>
 
+      <Alert severity="info" variant="outlined">
+        <Typography variant="subtitle2" fontWeight={700} gutterBottom>
+          Work Order Creation Policy Guide
+        </Typography>
+        <Box component="ul" sx={{ m: 0, pl: 2.5, display: 'flex', flexDirection: 'column', gap: 0.5 }}>
+          <li>
+            <Typography variant="body2">
+              <strong>Manual Conversion:</strong> Work Requests must be approved first, and an authorized user manually converts them into Work Order(s).
+            </Typography>
+          </li>
+          <li>
+            <Typography variant="body2">
+              <strong>Automatic After Approval:</strong> Once a Work Request is approved, its linked Work Order(s) are automatically eligible/created without manual conversion.
+            </Typography>
+          </li>
+          <li>
+            <Typography variant="body2">
+              <strong>Direct Creation Allowed:</strong> Authorized personnel can create Work Orders directly from the Work Orders page without an incoming Work Request.
+            </Typography>
+          </li>
+        </Box>
+      </Alert>
+
       <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: 'repeat(3, 1fr)' }, gap: 2 }}>
         {categories.map((c) => (
           <Card key={c.id} sx={{ opacity: c.isActive ? 1 : 0.7 }}>
@@ -211,6 +235,13 @@ export const WorkCategoriesPage: React.FC = () => {
             label="Work Order Creation Policy"
             value={policy}
             onChange={(e) => setPolicy(e.target.value as WorkRequestCategory['workOrderPolicy'])}
+            helperText={
+              policy === 'Manual'
+                ? 'Requires approval first, then manual conversion to a Work Order.'
+                : policy === 'AutomaticAfterApproval'
+                  ? 'Automatically creates Work Order(s) as soon as the Work Request is approved.'
+                  : 'Allows creating Work Orders directly without a prior Work Request.'
+            }
           >
             <MenuItem value="Manual">Manual Conversion</MenuItem>
             <MenuItem value="AutomaticAfterApproval">Automatic After Approval</MenuItem>

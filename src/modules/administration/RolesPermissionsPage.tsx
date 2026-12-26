@@ -51,6 +51,7 @@ export const RolesPermissionsPage: React.FC = () => {
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
   const [expandedModule, setExpandedModule] = useState<string | false>('work_requests');
 
@@ -132,18 +133,30 @@ export const RolesPermissionsPage: React.FC = () => {
   const handleSaveMatrix = async () => {
     if (!activeRole || activeRole.isSystemProtected) return;
     setSaving(true);
+    setFeedback(null);
+    setSaveError(null);
     try {
-      await setDoc(
-        doc(db, 'roles', activeRole.id),
-        {
-          permissions: currentPerms,
-          updatedAt: serverTimestamp(),
-        },
-        { merge: true },
-      );
+      await updateDoc(doc(db, 'roles', activeRole.id), {
+        permissions: currentPerms,
+        updatedAt: serverTimestamp(),
+      });
+      if (profile) {
+        await recordAuditLog({
+          actorUid: profile.uid,
+          actorName: `${profile.firstName} ${profile.lastName}`,
+          action: 'UPDATE',
+          module: 'Role Management',
+          feature: 'Permissions',
+          targetRecordId: activeRole.id,
+          targetDisplayName: activeRole.name,
+          description: `Updated permissions for role "${activeRole.name}" (${Object.keys(currentPerms).length} grants)`,
+        });
+      }
       await queryClient.invalidateQueries({ queryKey: ['admin-roles'] });
       setDirty(false);
       setFeedback('Permissions updated. Effective authorization has been refreshed.');
+    } catch (err: unknown) {
+      setSaveError(err instanceof Error ? err.message : 'Failed to save permissions.');
     } finally {
       setSaving(false);
     }
@@ -229,6 +242,7 @@ export const RolesPermissionsPage: React.FC = () => {
       </Box>
 
       {feedback && <Alert severity="success">{feedback}</Alert>}
+      {saveError && <Alert severity="error">{saveError}</Alert>}
 
       <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: '260px 1fr' }, gap: 2.5 }}>
         <Card sx={{ height: 'fit-content' }}>

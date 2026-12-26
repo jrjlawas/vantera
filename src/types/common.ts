@@ -12,6 +12,7 @@ export interface BusinessProfile {
   businessLogo?: string; // Validated Base64 data URL (PNG/JPEG/WebP, < 512KB)
   browserTabLogo?: string; // Validated Base64 data URL for browser tab favicon
   currency?: string; // e.g. 'USD', 'PHP', or custom ISO code
+  country?: string; // ISO country code for mobile number masking, e.g. 'PH', 'US'
   updatedAt?: TimestampLike | string;
   updatedBy?: string;
 }
@@ -34,6 +35,15 @@ export interface AppearanceSettings {
   light: ThemeColorPalette;
   dark: ThemeColorPalette;
   activePreset?: string;
+  updatedAt?: TimestampLike | string;
+  updatedBy?: string;
+}
+
+export interface AuthenticationSettings {
+  enableEmailPassword: boolean;
+  enableUsernamePassword: boolean;
+  enableMagicLink: boolean;
+  enableGoogleAuth: boolean;
   updatedAt?: TimestampLike | string;
   updatedBy?: string;
 }

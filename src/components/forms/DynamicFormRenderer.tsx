@@ -15,6 +15,9 @@ import {
 import { collection, getDocs, limit, query, where } from 'firebase/firestore';
 import { db } from '@/services/firebase/config';
 import { DynamicFieldDefinition, DynamicFormVersion } from '@/types/dynamicFields';
+import { MaskedPhoneField } from '@/components/forms/MaskedPhoneField';
+import { EmailField } from '@/components/forms/EmailField';
+import { MoneyField } from '@/components/forms/MoneyField';
 
 interface DynamicFormRendererProps {
   formVersion?: DynamicFormVersion | null;
@@ -121,9 +124,23 @@ export const DynamicFormRenderer: React.FC<DynamicFormRendererProps> = ({
           />
         );
 
+      case 'currency':
+        return (
+          <MoneyField
+            key={field.id}
+            label={field.label}
+            placeholder={field.placeholder}
+            helperText={field.description}
+            required={field.required}
+            value={Number(val || 0)}
+            disabled={readOnly}
+            onChange={(num) => setFieldVal(field.fieldKey, num)}
+            fullWidth
+          />
+        );
+
       case 'number':
       case 'decimal':
-      case 'currency':
         return (
           <TextField
             key={field.id}
@@ -270,20 +287,42 @@ export const DynamicFormRenderer: React.FC<DynamicFormRendererProps> = ({
           />
         );
 
+      case 'phone':
+        return (
+          <MaskedPhoneField
+            key={field.id}
+            label={field.label}
+            placeholder={field.placeholder}
+            helperText={field.description}
+            required={field.required}
+            value={String(val)}
+            disabled={readOnly}
+            onChange={(formatted) => setFieldVal(field.fieldKey, formatted)}
+            fullWidth
+          />
+        );
+
+      case 'email':
+        return (
+          <EmailField
+            key={field.id}
+            label={field.label}
+            placeholder={field.placeholder}
+            helperText={field.description}
+            required={field.required}
+            value={String(val)}
+            disabled={readOnly}
+            onChange={(cleaned) => setFieldVal(field.fieldKey, cleaned)}
+            fullWidth
+          />
+        );
+
       default:
         return (
           <TextField
             key={field.id}
             label={field.label}
-            type={
-              field.fieldType === 'email'
-                ? 'email'
-                : field.fieldType === 'url'
-                  ? 'url'
-                  : field.fieldType === 'phone'
-                    ? 'tel'
-                    : 'text'
-            }
+            type={field.fieldType === 'url' ? 'url' : 'text'}
             placeholder={field.placeholder}
             helperText={field.description}
             required={field.required}

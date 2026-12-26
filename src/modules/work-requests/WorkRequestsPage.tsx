@@ -33,6 +33,7 @@ import { HalfA4ReceiptDialog, ReceiptViewData } from '@/components/dialogs/HalfA
 import { PriorityLevel, WorkRequest, WorkRequestCategory } from '@/types/work';
 import { DynamicFieldDefinition, DynamicFormVersion } from '@/types/dynamicFields';
 import { DynamicFormRenderer } from '@/components/forms/DynamicFormRenderer';
+import { MoneyField } from '@/components/forms/MoneyField';
 import { useAuthStore } from '@/stores/authStore';
 
 export const WorkRequestsPage: React.FC = () => {
@@ -42,7 +43,10 @@ export const WorkRequestsPage: React.FC = () => {
   const canCreate = hasPermission('work_requests', 'requests', 'Create');
   const canApprove = hasPermission('work_requests', 'requests', 'Approve');
   const canCreateWo = hasPermission('work_orders', 'orders', 'Create');
-  const canConfigFields = hasPermission('workflow_management', 'dynamic_fields', 'Manage');
+  const canConfigFields =
+    hasPermission('workflow_management', 'configure_fields', 'Manage') ||
+    hasPermission('workflow_management', 'configure_fields', 'Edit') ||
+    hasPermission('workflow_management', 'dynamic_fields', 'Manage');
 
   const [createOpen, setCreateOpen] = useState(false);
   const [selected, setSelected] = useState<WorkRequest | null>(null);
@@ -378,11 +382,10 @@ export const WorkRequestsPage: React.FC = () => {
                     ))}
                 </TextField>
                 {(wrFormConfig?.showEstimatedCost ?? true) && (
-                  <TextField
-                    label="Estimated Cost ($)"
-                    type="number"
+                  <MoneyField
+                    label="Estimated Cost"
                     value={item.estimatedCost}
-                    onChange={(e) => updateServiceItem(item.id, { estimatedCost: Number(e.target.value) })}
+                    onChange={(val) => updateServiceItem(item.id, { estimatedCost: val })}
                   />
                 )}
               </Box>

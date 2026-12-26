@@ -23,6 +23,7 @@ import {
 import { Add, Archive, DeleteOutline, Save } from '@mui/icons-material';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { collection, doc, getDoc, getDocs, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
+import { useSearchParams } from 'react-router-dom';
 import { db } from '@/services/firebase/config';
 import { recordAuditLog } from '@/services/operations/auditService';
 import {
@@ -31,6 +32,7 @@ import {
   DynamicFormVersion,
   FieldLifecycleStatus,
   SensitivityLevel,
+  ServiceCounterFieldConfig,
   WorkOrderStatusCategory,
   WorkOrderStatusOption,
 } from '@/types/dynamicFields';
@@ -72,18 +74,42 @@ const DEFAULT_WO_STATUSES: WorkOrderStatusOption[] = [
   { id: 'closed', label: 'Closed', category: 'Closed', isActive: true },
 ];
 
+const DEFAULT_SC_FIELDS: ServiceCounterFieldConfig = {
+  showCustomerType: true,
+  showCompanyName: true,
+  showContactNumber: true,
+  showEmailAddress: true,
+  showCustomerReference: false,
+  showServiceCategory: true,
+  showServiceSummary: true,
+  showServiceDetails: true,
+  allowMultipleServiceItems: true,
+  showItemFee: true,
+  showDiscount: true,
+  allowOnlinePayment: true,
+};
+
 export const DynamicFieldsAdminPage: React.FC = () => {
   const queryClient = useQueryClient();
+  const [searchParams] = useSearchParams();
   const { profile, hasPermission } = useAuthStore();
   const isSuperAdmin = profile?.roleId === 'super_admin';
-  const canManageForms = hasPermission('workflow_management', 'dynamic_fields', 'Manage') || isSuperAdmin;
+  const canManageForms =
+    hasPermission('workflow_management', 'configure_fields', 'Manage') ||
+    hasPermission('workflow_management', 'configure_fields', 'Edit') ||
+    hasPermission('workflow_management', 'dynamic_fields', 'Manage') ||
+    isSuperAdmin;
 
-  const [tab, setTab] = useState<'visibility' | 'work_orders' | 'library'>('visibility');
+  const initialTab = (searchParams.get('tab') as 'visibility' | 'work_orders' | 'service_counter' | 'library') || 'visibility';
+  const [tab, setTab] = useState<'visibility' | 'work_orders' | 'service_counter' | 'library'>(initialTab);
   const [open, setOpen] = useState(false);
   const [visFeedback, setVisFeedback] = useState<string | null>(null);
   const [savingVis, setSavingVis] = useState(false);
   const [woFeedback, setWoFeedback] = useState<string | null>(null);
   const [savingWo, setSavingWo] = useState(false);
+  const [scFeedback, setScFeedback] = useState<string | null>(null);
+  const [savingSc, setSavingSc] = useState(false);
+  const [scFields, setScFields] = useState<ServiceCounterFieldConfig>(DEFAULT_SC_FIELDS);
 
   const [newStatusLabel, setNewStatusLabel] = useState('');
   const [newStatusCategory, setNewStatusCategory] = useState<WorkOrderStatusCategory>('Pending');
@@ -121,6 +147,59 @@ export const DynamicFieldsAdminPage: React.FC = () => {
     visibleLocationFields: ['building', 'floor', 'room', 'notes'],
     hiddenFieldIds: [],
   });
+
+  const { data: savedScForm } = useQuery({
+    queryKey: ['service-counter-form-config'],
+    queryFn: async () => {
+      const snap = await getDoc(doc(db, 'dynamicFormVersions', 'service_counter_default'));
+      return snap.exists() ? (snap.data() as DynamicFormVersion) : null;
+    },
+  });
+
+  useEffect(() => {
+    if (savedScForm?.serviceCounterFields) {
+      setScFields({ ...DEFAULT_SC_FIELDS, ...savedScForm.serviceCounterFields });
+    }
+  }, [savedScForm]);
+
+  const handleSaveScConfig = async () => {
+    if (!profile) return;
+    setSavingSc(true);
+    setScFeedback(null);
+    try {
+      await setDoc(
+        doc(db, 'dynamicFormVersions', 'service_counter_default'),
+        {
+          id: 'service_counter_default',
+          targetModule: 'service_counter',
+          versionNumber: (savedScForm?.versionNumber ?? 0) + 1,
+          status: 'Published',
+          showLocationSection: false,
+          visibleLocationFields: [],
+          serviceCounterFields: scFields,
+          sections: [],
+          publishedAt: serverTimestamp(),
+          createdAt: savedScForm?.createdAt ?? serverTimestamp(),
+          createdBy: profile.uid,
+        },
+        { merge: true },
+      );
+      await recordAuditLog({
+        actorUid: profile.uid,
+        actorName: `${profile.firstName} ${profile.lastName}`,
+        action: 'UPDATE',
+        module: 'Workflow Management',
+        feature: 'Service Counter Configuration',
+        targetRecordId: 'service_counter_default',
+        targetDisplayName: 'Service Counter Fields',
+        description: 'Updated Service Counter field visibility configuration',
+      });
+      await queryClient.invalidateQueries({ queryKey: ['service-counter-form-config'] });
+      setScFeedback('Service Counter field configuration saved.');
+    } finally {
+      setSavingSc(false);
+    }
+  };
 
   const { data: savedWoForm } = useQuery({
     queryKey: ['work-order-form-config'],
@@ -388,9 +467,178 @@ export const DynamicFieldsAdminPage: React.FC = () => {
 
       <Tabs value={tab} onChange={(_, v) => setTab(v)} sx={{ borderBottom: 1, borderColor: 'divider' }}>
         <Tab label="Work Request Field Visibility" value="visibility" />
+        <Tab label="Service Counter Fields" value="service_counter" />
         <Tab label="Work Order Config & Statuses" value="work_orders" />
         <Tab label="Central Field Library" value="library" />
       </Tabs>
+
+      {tab === 'service_counter' && (
+        <Card>
+          <CardContent sx={{ p: 3, display: 'flex', flexDirection: 'column', gap: 2.5 }}>
+            <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 1 }}>
+              <Box>
+                <Typography variant="h6" fontWeight={700}>
+                  Service Counter Field Configuration
+                </Typography>
+                <Typography variant="body2" color="text.secondary">
+                  Show or hide customer intake, fee, and payment fields on the Service Counter page.
+                </Typography>
+              </Box>
+              {canManageForms && (
+                <Button variant="contained" startIcon={<Save />} onClick={handleSaveScConfig} disabled={savingSc}>
+                  {savingSc ? 'Saving...' : 'Save Service Counter Config'}
+                </Button>
+              )}
+            </Box>
+
+            {scFeedback && <Alert severity="success">{scFeedback}</Alert>}
+
+            <Divider />
+
+            <Typography variant="subtitle2" fontWeight={700}>
+              Customer Information Fields
+            </Typography>
+            <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr' }, gap: 1.5 }}>
+              <FormControlLabel
+                control={
+                  <Switch
+                    checked={scFields.showCustomerType}
+                    disabled={!canManageForms}
+                    onChange={(e) => setScFields({ ...scFields, showCustomerType: e.target.checked })}
+                  />
+                }
+                label="Customer Type (Individual / Company)"
+              />
+              <FormControlLabel
+                control={
+                  <Switch
+                    checked={scFields.showCompanyName}
+                    disabled={!canManageForms}
+                    onChange={(e) => setScFields({ ...scFields, showCompanyName: e.target.checked })}
+                  />
+                }
+                label="Company Name"
+              />
+              <FormControlLabel
+                control={
+                  <Switch
+                    checked={scFields.showContactNumber}
+                    disabled={!canManageForms}
+                    onChange={(e) => setScFields({ ...scFields, showContactNumber: e.target.checked })}
+                  />
+                }
+                label="Mobile / Contact Number"
+              />
+              <FormControlLabel
+                control={
+                  <Switch
+                    checked={scFields.showEmailAddress}
+                    disabled={!canManageForms}
+                    onChange={(e) => setScFields({ ...scFields, showEmailAddress: e.target.checked })}
+                  />
+                }
+                label="Email Address"
+              />
+              <FormControlLabel
+                control={
+                  <Switch
+                    checked={scFields.showCustomerReference}
+                    disabled={!canManageForms}
+                    onChange={(e) => setScFields({ ...scFields, showCustomerReference: e.target.checked })}
+                  />
+                }
+                label="Customer Reference Number"
+              />
+            </Box>
+
+            <Divider />
+
+            <Typography variant="subtitle2" fontWeight={700}>
+              2. Service Request Details Fields
+            </Typography>
+            <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr' }, gap: 1.5 }}>
+              <FormControlLabel
+                control={
+                  <Switch
+                    checked={scFields.showServiceCategory}
+                    disabled={!canManageForms}
+                    onChange={(e) => setScFields({ ...scFields, showServiceCategory: e.target.checked })}
+                  />
+                }
+                label="Service Category"
+              />
+              <FormControlLabel
+                control={
+                  <Switch
+                    checked={scFields.showServiceSummary}
+                    disabled={!canManageForms}
+                    onChange={(e) => setScFields({ ...scFields, showServiceSummary: e.target.checked })}
+                  />
+                }
+                label="Service Summary / Title"
+              />
+              <FormControlLabel
+                control={
+                  <Switch
+                    checked={scFields.showServiceDetails}
+                    disabled={!canManageForms}
+                    onChange={(e) => setScFields({ ...scFields, showServiceDetails: e.target.checked })}
+                  />
+                }
+                label="Service Details / Description"
+              />
+              <FormControlLabel
+                control={
+                  <Switch
+                    checked={scFields.allowMultipleServiceItems}
+                    disabled={!canManageForms}
+                    onChange={(e) => setScFields({ ...scFields, allowMultipleServiceItems: e.target.checked })}
+                  />
+                }
+                label="Allow Multiple Service Items (+ Add Item)"
+              />
+            </Box>
+
+            <Divider />
+
+            <Typography variant="subtitle2" fontWeight={700}>
+              3. Fee &amp; Payment Options
+            </Typography>
+            <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr' }, gap: 1.5 }}>
+              <FormControlLabel
+                control={
+                  <Switch
+                    checked={scFields.showItemFee}
+                    disabled={!canManageForms}
+                    onChange={(e) => setScFields({ ...scFields, showItemFee: e.target.checked })}
+                  />
+                }
+                label="Item & Service Fee Fields"
+              />
+              <FormControlLabel
+                control={
+                  <Switch
+                    checked={scFields.showDiscount}
+                    disabled={!canManageForms}
+                    onChange={(e) => setScFields({ ...scFields, showDiscount: e.target.checked })}
+                  />
+                }
+                label="Discount Field"
+              />
+              <FormControlLabel
+                control={
+                  <Switch
+                    checked={scFields.allowOnlinePayment}
+                    disabled={!canManageForms}
+                    onChange={(e) => setScFields({ ...scFields, allowOnlinePayment: e.target.checked })}
+                  />
+                }
+                label="Allow Online Payment Option"
+              />
+            </Box>
+          </CardContent>
+        </Card>
+      )}
 
       {tab === 'work_orders' && (
         <Card>

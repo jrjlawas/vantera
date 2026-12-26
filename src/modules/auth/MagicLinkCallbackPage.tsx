@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { Alert, Box, Button, Card, CardContent, CircularProgress, TextField, Typography } from '@mui/material';
+import { Alert, Box, Button, Card, CardContent, CircularProgress, Typography } from '@mui/material';
 import { useNavigate } from 'react-router-dom';
 import { authService } from '@/services/authentication/authService';
+import { EmailField } from '@/components/forms/EmailField';
 
 export const MagicLinkCallbackPage: React.FC = () => {
   const navigate = useNavigate();
@@ -50,11 +51,11 @@ export const MagicLinkCallbackPage: React.FC = () => {
               <Typography variant="body2" color="text.secondary">
                 Please confirm your work email address to complete authentication.
               </Typography>
-              <TextField
+              <EmailField
                 label="Email Address"
-                type="email"
                 value={email}
-                onChange={(e) => setEmail(e.target.value)}
+                onChange={(val) => setEmail(val)}
+                required
                 fullWidth
               />
               <Button variant="contained" onClick={() => attemptComplete(email)}>

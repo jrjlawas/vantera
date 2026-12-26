@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Alert, Box, Button, Card, CardContent, Divider, MenuItem, TextField, Typography } from '@mui/material';
 import { Save, Upload } from '@mui/icons-material';
 import { saveBusinessProfile } from '@/services/operations/adminService';
+import { COUNTRY_PHONE_CONFIGS } from '@/utils/phoneMask';
 import { useAuthStore } from '@/stores/authStore';
 import { useUiStore } from '@/stores/uiStore';
 
@@ -19,6 +20,7 @@ export const BusinessInfoPage: React.FC = () => {
   const [customCurrency, setCustomCurrency] = useState(
     initialCurr !== 'USD' && initialCurr !== 'PHP' ? initialCurr : '',
   );
+  const [country, setCountry] = useState(businessProfile.country || 'US');
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -31,6 +33,7 @@ export const BusinessInfoPage: React.FC = () => {
     const curr = businessProfile.currency || 'USD';
     setCurrencyMode(curr === 'USD' ? 'USD' : curr === 'PHP' ? 'PHP' : 'Others');
     setCustomCurrency(curr !== 'USD' && curr !== 'PHP' ? curr : '');
+    setCountry(businessProfile.country || 'US');
   }, [businessProfile]);
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -85,6 +88,7 @@ export const BusinessInfoPage: React.FC = () => {
           businessLogo: logo || undefined,
           browserTabLogo: tabLogo || undefined,
           currency: resolvedCurrency,
+          country,
         },
         profile,
       );
@@ -129,6 +133,18 @@ export const BusinessInfoPage: React.FC = () => {
           />
 
           <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr' }, gap: 2 }}>
+            <TextField
+              select
+              label="Country (Mobile Number Masking)"
+              value={country}
+              onChange={(e) => setCountry(e.target.value)}
+            >
+              {COUNTRY_PHONE_CONFIGS.map((c) => (
+                <MenuItem key={c.code} value={c.code}>
+                  {c.name} ({c.dialCode}) — {c.placeholder}
+                </MenuItem>
+              ))}
+            </TextField>
             <TextField
               select
               label="Currency / Money Type"

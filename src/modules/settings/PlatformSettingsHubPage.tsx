@@ -9,6 +9,7 @@ import {
   Policy,
   Business,
   Palette,
+  VpnKey,
 } from '@mui/icons-material';
 import { useNavigate } from 'react-router-dom';
 import { useAuthStore } from '@/stores/authStore';
@@ -89,14 +90,24 @@ const SETTING_CARDS: SettingCard[] = [
     module: 'system_settings',
     feature: 'appearance',
   },
+  {
+    title: 'Authentication Settings',
+    description: 'Enable or disable Email, Username, Magic Link, and Gmail sign-in.',
+    path: '/admin/authentication',
+    icon: <VpnKey color="primary" />,
+    module: 'system_settings',
+    feature: 'business_info',
+  },
 ];
 
 export const PlatformSettingsHubPage: React.FC = () => {
   const navigate = useNavigate();
   const { hasPermission } = useAuthStore();
 
-  const visibleCards = SETTING_CARDS.filter((c) =>
-    hasPermission(c.module, c.feature, c.action ?? 'View'),
+  const visibleCards = SETTING_CARDS.filter(
+    (c) =>
+      hasPermission(c.module, c.feature, c.action ?? 'View') ||
+      (c.feature === 'dynamic_fields' && hasPermission('workflow_management', 'configure_fields', 'View')),
   );
 
   return (

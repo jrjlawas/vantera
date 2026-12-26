@@ -47,6 +47,11 @@ service cloud.firestore {
       allow write: if isSuperAdmin();
     }
 
+    match /systemSettings/authentication {
+      allow read: if true;
+      allow write: if isSuperAdmin() || hasPerm('system_settings.business_info.Manage');
+    }
+
     match /systemSettings/{docId} {
       allow read: if isActiveUser();
       allow write: if isActiveUser();
@@ -190,7 +195,15 @@ service cloud.firestore {
     }
 
     match /approvalInstances/{instId} {
-      allow read, create, update: if isActiveUser();
+      allow read, create: if isActiveUser();
+      allow update: if isActiveUser() && (
+        hasPerm('approval_management.approvals.Approve')
+        || hasPerm('approval_management.approvals.Reject')
+        || hasPerm('approval_management.approvals.Assign')
+        || hasPerm('approval_management.approvals.Manage')
+        || hasPerm('work_requests.requests.Approve')
+        || request.auth.uid in resource.data.approverUids
+      );
       allow delete: if false;
     }
 
@@ -235,7 +248,9 @@ service cloud.firestore {
 
     match /dynamicFormVersions/{formId} {
       allow read: if isActiveUser();
-      allow write: if hasPerm('workflow_management.dynamic_fields.Manage');
+      allow write: if hasPerm('workflow_management.dynamic_fields.Manage')
+        || hasPerm('workflow_management.configure_fields.Manage')
+        || hasPerm('workflow_management.configure_fields.Edit');
     }
 
     match /referenceFieldRelationships/{relId} {

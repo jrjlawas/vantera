@@ -52,7 +52,6 @@ import {
   doc,
   limit,
   onSnapshot,
-  orderBy,
   query,
   updateDoc,
   where,
@@ -82,7 +81,7 @@ const PRIMARY_NAV: NavEntry[] = [
   { label: 'Service Counter', path: '/service-counter', icon: <CounterIcon fontSize="small" />, module: 'service_counter', feature: 'counter' },
   { label: 'Work Requests', path: '/work-requests', icon: <WorkRequestIcon fontSize="small" />, module: 'work_requests', feature: 'requests' },
   { label: 'Work Orders', path: '/work-orders', icon: <WorkOrderIcon fontSize="small" />, module: 'work_orders', feature: 'orders' },
-  { label: 'Approvals', path: '/approvals', icon: <ApprovalIcon fontSize="small" />, module: 'work_requests', feature: 'requests' },
+  { label: 'Approvals', path: '/approvals', icon: <ApprovalIcon fontSize="small" />, module: 'approval_management', feature: 'approvals' },
   { label: 'Assets', path: '/assets', icon: <AssetIcon fontSize="small" />, module: 'asset_management', feature: 'assets' },
   { label: 'Communications', path: '/communications', icon: <ChatIcon fontSize="small" />, module: 'communications', feature: 'messages' },
   { label: 'Reports', path: '/reports', icon: <ReportIcon fontSize="small" />, module: 'reports', feature: 'operational' },
@@ -127,18 +126,32 @@ export const AppShell: React.FC = () => {
     const q = query(
       collection(db, 'inAppNotifications'),
       where('recipientUid', '==', profile.uid),
-      orderBy('createdAt', 'desc'),
-      limit(25),
+      limit(50),
     );
+    const getMs = (ts: unknown): number => {
+      if (ts && typeof ts === 'object' && 'toMillis' in ts && typeof (ts as { toMillis: () => number }).toMillis === 'function') {
+        return (ts as { toMillis: () => number }).toMillis();
+      }
+      return 0;
+    };
     const unsub = onSnapshot(
       q,
       (snap) => {
-        setNotifications(
-          snap.docs.map((d) => ({
+        const list = snap.docs
+          .map((d) => ({
             id: d.id,
-            ...(d.data() as { type: string; title: string; body: string; targetPath?: string; isRead: boolean }),
-          })),
-        );
+            ...(d.data() as {
+              type: string;
+              title: string;
+              body: string;
+              targetPath?: string;
+              isRead: boolean;
+              createdAt?: unknown;
+            }),
+          }))
+          .sort((a, b) => getMs(b.createdAt) - getMs(a.createdAt))
+          .slice(0, 25);
+        setNotifications(list);
       },
       () => {},
     );
@@ -169,6 +182,7 @@ export const AppShell: React.FC = () => {
     return () => unsub();
   }, [profile?.uid]);
 
+  const unreadCommCount = notifications.filter((n) => !n.isRead && n.type === 'communication').length;
   const unreadCount = notifications.filter((n) => !n.isRead).length + pendingApprovals.length;
 
   const markAllNotificationsRead = async () => {
@@ -197,6 +211,7 @@ export const AppShell: React.FC = () => {
             hasPermission('system_settings', 'notifications', 'View') ||
             hasPermission('workflow_management', 'approval_rules', 'View') ||
             hasPermission('workflow_management', 'dynamic_fields', 'View') ||
+            hasPermission('workflow_management', 'configure_fields', 'View') ||
             hasPermission('payments', 'gateways', 'View') ||
             hasPermission('communications', 'retention', 'View')
           );
@@ -221,6 +236,7 @@ export const AppShell: React.FC = () => {
   const renderNavItem = (item: NavEntry) => {
     const active =
       item.path === '/' ? location.pathname === '/' : location.pathname.startsWith(item.path);
+    const commBadge = item.path === '/communications' ? unreadCommCount : 0;
     return (
       <Tooltip key={item.path} title={sidebarCollapsed && !isMobile ? item.label : ''} placement="right">
         <ListItemButton
@@ -240,13 +256,42 @@ export const AppShell: React.FC = () => {
           }}
         >
           <ListItemIcon sx={{ color: active ? '#C5A059' : '#94A3B8', minWidth: 36 }}>
-            {item.icon}
+            {sidebarCollapsed && !isMobile && commBadge > 0 ? (
+              <Badge badgeContent={commBadge} color="error" max={99}>
+                {item.icon}
+              </Badge>
+            ) : (
+              item.icon
+            )}
           </ListItemIcon>
           {(!sidebarCollapsed || isMobile) && (
-            <ListItemText
-              primary={item.label}
-              primaryTypographyProps={{ fontSize: '0.84rem', fontWeight: active ? 600 : 500 }}
-            />
+            <>
+              <ListItemText
+                primary={item.label}
+                primaryTypographyProps={{ fontSize: '0.84rem', fontWeight: active ? 600 : 500 }}
+              />
+              {commBadge > 0 && (
+                <Box
+                  component="span"
+                  sx={{
+                    minWidth: 20,
+                    height: 20,
+                    px: 0.75,
+                    borderRadius: '10px',
+                    bgcolor: 'error.main',
+                    color: '#FFFFFF',
+                    fontSize: '0.72rem',
+                    fontWeight: 700,
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    lineHeight: 1,
+                  }}
+                >
+                  {commBadge > 99 ? '99+' : commBadge}
+                </Box>
+              )}
+            </>
           )}
         </ListItemButton>
       </Tooltip>

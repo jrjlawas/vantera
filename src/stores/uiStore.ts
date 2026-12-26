@@ -28,6 +28,7 @@ export const useUiStore = create<UiState>((set) => ({
     businessName: 'VANTERA',
     businessDescription: 'One Platform. Every Operation. Total Control.',
     currency: 'USD',
+    country: 'US',
   },
   globalSearchOpen: false,
   toggleSidebar: () => set((s) => ({ sidebarCollapsed: !s.sidebarCollapsed })),

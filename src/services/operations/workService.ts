@@ -344,11 +344,50 @@ export async function evaluateApprovalForWorkRequest(workRequestId: string, acto
     targetDisplayName: wr.requestNumber,
     description: `Auto-approved ${wr.requestNumber} via rule ${matchedRule.name}`,
   });
+
+  // Trigger AutomaticAfterApproval Work Order policy if configured on category
+  if (wr.categoryId) {
+    const catSnap = await getDoc(doc(db, 'workRequestCategories', wr.categoryId));
+    if (catSnap.exists() && catSnap.data()?.workOrderPolicy === 'AutomaticAfterApproval') {
+      const items = (wr.serviceItems ?? []) as ServiceRequestItem[];
+      if (items.length > 0) {
+        for (const it of items.filter((x) => !x.linkedWorkOrderId)) {
+          await createWorkOrder(
+            {
+              source: 'Converted',
+              linkedWorkRequestId: wr.id,
+              serviceItemId: it.id,
+              title: it.title,
+              description: it.description,
+              categoryId: it.categoryId,
+              priority: wr.priority,
+              dynamicData: it.dynamicData ?? {},
+            },
+            actor,
+          );
+        }
+      } else if (!wr.linkedWorkOrderId) {
+        await createWorkOrder(
+          {
+            source: 'Converted',
+            linkedWorkRequestId: wr.id,
+            title: wr.title,
+            description: wr.description,
+            categoryId: wr.categoryId,
+            priority: wr.priority,
+            dynamicData: wr.dynamicData ?? {},
+          },
+          actor,
+        );
+      }
+    }
+  }
+
   return { outcome: 'AUTO_APPROVED' };
 }
 
 export async function submitApprovalDecision(
-  input: { instanceId: string; decision: 'Approve' | 'Reject'; comment?: string },
+  input: { instanceId: string; decision: 'Approve' | 'Reject' | 'Request Revision'; comment?: string },
   actor: UserProfile,
 ) {
   const instRef = doc(db, 'approvalInstances', input.instanceId);
@@ -364,7 +403,13 @@ export async function submitApprovalDecision(
     throw new Error('Self-approval is prohibited.');
   }
 
-  const newStatus = input.decision === 'Approve' ? 'Approved' : 'Rejected';
+  const newStatus =
+    input.decision === 'Approve'
+      ? 'Approved'
+      : input.decision === 'Reject'
+        ? 'Rejected'
+        : 'Revision Required';
+
   await updateDoc(instRef, {
     status: newStatus,
     resolvedBy: actor.uid,
@@ -382,18 +427,123 @@ export async function submitApprovalDecision(
   });
   await updateDoc(wrRef, {
     status: newStatus,
-    approvalStatus: newStatus,
+    approvalStatus: input.decision === 'Request Revision' ? 'Pending' : newStatus,
     updatedAt: serverTimestamp(),
   });
+
+  await setDoc(doc(collection(db, 'workRequestHistory')), {
+    workRequestId: wr.id,
+    revisionNumber: wr.revisionNumber ?? 1,
+    action: newStatus,
+    actorUid: actor.uid,
+    actorName: `${actor.firstName} ${actor.lastName}`,
+    publicNote: input.comment ?? '',
+    timestamp: serverTimestamp(),
+  });
+
   await recordAuditLog({
     actorUid: actor.uid,
     actorName: `${actor.firstName} ${actor.lastName}`,
-    action: input.decision.toUpperCase(),
+    action: input.decision.toUpperCase().replace(/\s+/g, '_'),
     module: 'Approvals',
     feature: 'Decisions',
     targetRecordId: wr.id,
     targetDisplayName: wr.requestNumber,
-    description: `${input.decision}d ${wr.requestNumber}`,
+    description: `${input.decision} on ${wr.requestNumber}`,
+  });
+
+  // Trigger AutomaticAfterApproval Work Order policy if configured on category
+  if (input.decision === 'Approve' && wr.categoryId) {
+    const catSnap = await getDoc(doc(db, 'workRequestCategories', wr.categoryId));
+    if (catSnap.exists() && catSnap.data()?.workOrderPolicy === 'AutomaticAfterApproval') {
+      const items = (wr.serviceItems ?? []) as ServiceRequestItem[];
+      if (items.length > 0) {
+        for (const it of items.filter((x) => !x.linkedWorkOrderId)) {
+          await createWorkOrder(
+            {
+              source: 'Converted',
+              linkedWorkRequestId: wr.id,
+              serviceItemId: it.id,
+              title: it.title,
+              description: it.description,
+              categoryId: it.categoryId,
+              priority: wr.priority,
+              dynamicData: it.dynamicData ?? {},
+            },
+            actor,
+          );
+        }
+      } else if (!wr.linkedWorkOrderId) {
+        await createWorkOrder(
+          {
+            source: 'Converted',
+            linkedWorkRequestId: wr.id,
+            title: wr.title,
+            description: wr.description,
+            categoryId: wr.categoryId,
+            priority: wr.priority,
+            dynamicData: wr.dynamicData ?? {},
+          },
+          actor,
+        );
+      }
+    }
+  }
+}
+
+export async function delegateApprovalInstance(
+  input: { instanceId: string; delegateToUid: string; delegateToName: string; reason?: string },
+  actor: UserProfile,
+) {
+  const instRef = doc(db, 'approvalInstances', input.instanceId);
+  const instSnap = await getDoc(instRef);
+  if (!instSnap.exists()) throw new Error('Approval instance not found.');
+  const inst = instSnap.data()!;
+  if (inst.status !== 'Pending') throw new Error('Only Pending approvals can be delegated.');
+
+  const wrSnap = await getDoc(doc(db, 'workRequests', inst.workRequestId));
+  const wr = wrSnap.data();
+  if (wr?.requesterUid === input.delegateToUid) {
+    throw new Error('Cannot delegate approval to the original requester.');
+  }
+
+  const currentApprovers = (inst.approverUids ?? []) as string[];
+  const updatedApprovers = Array.from(new Set([...currentApprovers.filter((u) => u !== actor.uid), input.delegateToUid]));
+
+  await updateDoc(instRef, {
+    approverUids: updatedApprovers,
+    actions: [
+      ...(inst.actions ?? []),
+      {
+        actorUid: actor.uid,
+        actorName: `${actor.firstName} ${actor.lastName}`,
+        decision: `Delegated to ${input.delegateToName}`,
+        comment: input.reason ?? '',
+        timestamp: new Date().toISOString(),
+      },
+    ],
+  });
+
+  await setDoc(doc(collection(db, 'inAppNotifications')), {
+    recipientUid: input.delegateToUid,
+    type: 'approval',
+    title: `Delegated Approval: ${inst.requestNumber || inst.workRequestId}`,
+    body: `${actor.firstName} ${actor.lastName} delegated this approval to you.`,
+    targetPath: `/work-requests/${inst.workRequestId}`,
+    relatedId: inst.id,
+    isRead: false,
+    createdAt: serverTimestamp(),
+  });
+
+  await recordAuditLog({
+    actorUid: actor.uid,
+    actorName: `${actor.firstName} ${actor.lastName}`,
+    action: 'DELEGATE_APPROVAL',
+    module: 'Approvals',
+    feature: 'Delegation',
+    targetRecordId: inst.workRequestId,
+    targetDisplayName: inst.requestNumber || inst.workRequestId,
+    description: `Delegated approval to ${input.delegateToName}`,
   });
 }
 

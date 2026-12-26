@@ -36,7 +36,10 @@ export const WorkOrdersPage: React.FC = () => {
   const navigate = useNavigate();
   const { profile, hasPermission } = useAuthStore();
   const canCreate = hasPermission('work_orders', 'orders', 'Create');
-  const canConfigFields = hasPermission('workflow_management', 'dynamic_fields', 'Manage');
+  const canConfigFields =
+    hasPermission('workflow_management', 'configure_fields', 'Manage') ||
+    hasPermission('workflow_management', 'configure_fields', 'Edit') ||
+    hasPermission('workflow_management', 'dynamic_fields', 'Manage');
 
   const [createOpen, setCreateOpen] = useState(false);
   const [selected, setSelected] = useState<WorkOrder | null>(null);
@@ -158,7 +161,7 @@ export const WorkOrdersPage: React.FC = () => {
         </Box>
         <Box sx={{ display: 'flex', gap: 1 }}>
           {canConfigFields && (
-            <Button variant="outlined" startIcon={<Tune />} onClick={() => navigate('/admin/dynamic-fields')}>
+            <Button variant="outlined" startIcon={<Tune />} onClick={() => navigate('/admin/dynamic-fields?tab=work_orders')}>
               Configure Fields &amp; Statuses
             </Button>
           )}

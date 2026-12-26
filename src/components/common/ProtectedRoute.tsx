@@ -10,6 +10,7 @@ interface ProtectedRouteProps {
   module?: string;
   feature?: string;
   action?: PermissionAction;
+  anyOf?: { module: string; feature: string; action?: PermissionAction }[];
 }
 
 export const ProtectedRoute: React.FC<ProtectedRouteProps> = ({
@@ -17,6 +18,7 @@ export const ProtectedRoute: React.FC<ProtectedRouteProps> = ({
   module,
   feature,
   action = 'View',
+  anyOf,
 }) => {
   const { firebaseUser, profile, loading, initialized, hasPermission } = useAuthStore();
   const location = useLocation();
@@ -73,7 +75,23 @@ export const ProtectedRoute: React.FC<ProtectedRouteProps> = ({
     );
   }
 
-  if (module && feature && !hasPermission(module, feature, action)) {
+  if (anyOf && anyOf.length > 0) {
+    const allowed = anyOf.some((p) => hasPermission(p.module, p.feature, p.action ?? 'View'));
+    if (!allowed) {
+      return (
+        <Box sx={{ p: 4, maxWidth: 520, mx: 'auto', mt: 6 }}>
+          <Paper sx={{ p: 4, textAlign: 'center' }}>
+            <Typography variant="h6" color="error" gutterBottom>
+              Permission Denied
+            </Typography>
+            <Typography variant="body2" color="text.secondary">
+              You do not have the required authorization to access this resource.
+            </Typography>
+          </Paper>
+        </Box>
+      );
+    }
+  } else if (module && feature && !hasPermission(module, feature, action)) {
     return (
       <Box sx={{ p: 4, maxWidth: 520, mx: 'auto', mt: 6 }}>
         <Paper sx={{ p: 4, textAlign: 'center' }}>

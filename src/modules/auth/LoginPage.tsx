@@ -9,18 +9,21 @@ import {
   DialogActions,
   DialogContent,
   DialogTitle,
+  Divider,
   Tab,
   Tabs,
   TextField,
   Typography,
   useTheme,
 } from '@mui/material';
-import { LockOutlined, EmailOutlined, PersonOutlined, MarkEmailReadOutlined } from '@mui/icons-material';
-import { doc, getDoc } from 'firebase/firestore';
+import { LockOutlined, EmailOutlined, PersonOutlined, MarkEmailReadOutlined, Google } from '@mui/icons-material';
+import { doc, getDoc, onSnapshot } from 'firebase/firestore';
 import { useNavigate } from 'react-router-dom';
 import { db } from '@/services/firebase/config';
 import { authService } from '@/services/authentication/authService';
+import { EmailField } from '@/components/forms/EmailField';
 import { BrandLogo } from '@/components/common/BrandLogo';
+import { AuthenticationSettings } from '@/types/common';
 import { useUiStore } from '@/stores/uiStore';
 
 type AuthTab = 'email' | 'username' | 'magic';
@@ -41,6 +44,12 @@ export const LoginPage: React.FC = () => {
   const [resetEmail, setResetEmail] = useState('');
   const [resetMessage, setResetMessage] = useState<string | null>(null);
   const [needsSetup, setNeedsSetup] = useState(false);
+  const [authSettings, setAuthSettings] = useState<AuthenticationSettings>({
+    enableEmailPassword: true,
+    enableUsernamePassword: true,
+    enableMagicLink: true,
+    enableGoogleAuth: false,
+  });
 
   useEffect(() => {
     getDoc(doc(db, 'roles', 'super_admin'))
@@ -50,6 +59,27 @@ export const LoginPage: React.FC = () => {
       .catch(() => {
         // Ignore if offline
       });
+
+    const unsub = onSnapshot(
+      doc(db, 'systemSettings', 'authentication'),
+      (snap) => {
+        if (snap.exists()) {
+          const data = snap.data() as AuthenticationSettings;
+          setAuthSettings(data);
+          setTab((current) => {
+            if (current === 'email' && data.enableEmailPassword) return 'email';
+            if (current === 'username' && data.enableUsernamePassword) return 'username';
+            if (current === 'magic' && data.enableMagicLink) return 'magic';
+            if (data.enableEmailPassword) return 'email';
+            if (data.enableUsernamePassword) return 'username';
+            if (data.enableMagicLink) return 'magic';
+            return current;
+          });
+        }
+      },
+      () => {},
+    );
+    return () => unsub();
   }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -150,20 +180,30 @@ export const LoginPage: React.FC = () => {
               Access is restricted to provisioned organization accounts.
             </Typography>
 
-            <Tabs
-              value={tab}
-              onChange={(_, v) => {
-                setTab(v);
-                setError(null);
-                setMagicSent(false);
-              }}
-              variant="fullWidth"
-              sx={{ mb: 3, borderBottom: `1px solid ${theme.palette.divider}` }}
-            >
-              <Tab icon={<EmailOutlined fontSize="small" />} iconPosition="start" label="Email" value="email" />
-              <Tab icon={<PersonOutlined fontSize="small" />} iconPosition="start" label="Username" value="username" />
-              <Tab icon={<MarkEmailReadOutlined fontSize="small" />} iconPosition="start" label="Magic Link" value="magic" />
-            </Tabs>
+            {(authSettings.enableEmailPassword ||
+              authSettings.enableUsernamePassword ||
+              authSettings.enableMagicLink) && (
+              <Tabs
+                value={tab}
+                onChange={(_, v) => {
+                  setTab(v);
+                  setError(null);
+                  setMagicSent(false);
+                }}
+                variant="fullWidth"
+                sx={{ mb: 3, borderBottom: `1px solid ${theme.palette.divider}` }}
+              >
+                {authSettings.enableEmailPassword && (
+                  <Tab icon={<EmailOutlined fontSize="small" />} iconPosition="start" label="Email" value="email" />
+                )}
+                {authSettings.enableUsernamePassword && (
+                  <Tab icon={<PersonOutlined fontSize="small" />} iconPosition="start" label="Username" value="username" />
+                )}
+                {authSettings.enableMagicLink && (
+                  <Tab icon={<MarkEmailReadOutlined fontSize="small" />} iconPosition="start" label="Magic Link" value="magic" />
+                )}
+              </Tabs>
+            )}
 
             {error && (
               <Alert severity="error" sx={{ mb: 2.5 }}>
@@ -191,15 +231,26 @@ export const LoginPage: React.FC = () => {
               </Alert>
             ) : (
               <Box component="form" onSubmit={handleSubmit} sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-                <TextField
-                  label={tab === 'username' ? 'Username' : 'Work Email Address'}
-                  type={tab === 'username' ? 'text' : 'email'}
-                  value={identifier}
-                  onChange={(e) => setIdentifier(e.target.value)}
-                  required
-                  fullWidth
-                  autoFocus
-                />
+                {tab === 'username' ? (
+                  <TextField
+                    label="Username"
+                    type="text"
+                    value={identifier}
+                    onChange={(e) => setIdentifier(e.target.value)}
+                    required
+                    fullWidth
+                    autoFocus
+                  />
+                ) : (
+                  <EmailField
+                    label="Work Email Address"
+                    value={identifier}
+                    onChange={(val) => setIdentifier(val)}
+                    required
+                    fullWidth
+                    autoFocus
+                  />
+                )}
 
                 {tab !== 'magic' && (
                   <TextField
@@ -236,6 +287,43 @@ export const LoginPage: React.FC = () => {
                 )}
               </Box>
             )}
+
+            {authSettings.enableGoogleAuth && (
+              <>
+                {(authSettings.enableEmailPassword ||
+                  authSettings.enableUsernamePassword ||
+                  authSettings.enableMagicLink) && (
+                  <Divider sx={{ my: 2.5 }}>
+                    <Typography variant="caption" color="text.secondary">
+                      OR
+                    </Typography>
+                  </Divider>
+                )}
+                <Button
+                  variant="outlined"
+                  size="large"
+                  fullWidth
+                  startIcon={<Google />}
+                  disabled={submitting}
+                  onClick={async () => {
+                    setError(null);
+                    setSubmitting(true);
+                    try {
+                      await authService.loginWithGoogle();
+                      navigate('/', { replace: true });
+                    } catch (err: unknown) {
+                      setError(
+                        err instanceof Error ? err.message.replace('Firebase: ', '') : 'Google sign-in failed.',
+                      );
+                    } finally {
+                      setSubmitting(false);
+                    }
+                  }}
+                >
+                  Sign in with Gmail / Google
+                </Button>
+              </>
+            )}
           </CardContent>
         </Card>
       </Box>
@@ -246,12 +334,12 @@ export const LoginPage: React.FC = () => {
           <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
             Enter your provisioned organization email to receive a password reset link.
           </Typography>
-          <TextField
+          <EmailField
             label="Email Address"
-            type="email"
             fullWidth
             value={resetEmail}
-            onChange={(e) => setResetEmail(e.target.value)}
+            onChange={(val) => setResetEmail(val)}
+            required
           />
           {resetMessage && (
             <Alert severity="info" sx={{ mt: 2 }}>

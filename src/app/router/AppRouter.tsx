@@ -29,6 +29,7 @@ import { PaymentGatewaysPage } from '@/modules/payments/PaymentGatewaysPage';
 import { NotificationSettingsPage } from '@/modules/settings/NotificationSettingsPage';
 import { BusinessInfoPage } from '@/modules/settings/BusinessInfoPage';
 import { AppearanceThemesPage } from '@/modules/settings/AppearanceThemesPage';
+import { AuthSettingsPage } from '@/modules/settings/AuthSettingsPage';
 import { PlatformSettingsHubPage } from '@/modules/settings/PlatformSettingsHubPage';
 
 export const AppRouter: React.FC = () => {
@@ -102,7 +103,7 @@ export const AppRouter: React.FC = () => {
           <Route
             path="approvals"
             element={
-              <ProtectedRoute module="work_requests" feature="requests">
+              <ProtectedRoute module="approval_management" feature="approvals">
                 <ApprovalsPage />
               </ProtectedRoute>
             }
@@ -167,7 +168,12 @@ export const AppRouter: React.FC = () => {
           <Route
             path="admin/dynamic-fields"
             element={
-              <ProtectedRoute module="workflow_management" feature="dynamic_fields">
+              <ProtectedRoute
+                anyOf={[
+                  { module: 'workflow_management', feature: 'dynamic_fields', action: 'View' },
+                  { module: 'workflow_management', feature: 'configure_fields', action: 'View' },
+                ]}
+              >
                 <DynamicFieldsAdminPage />
               </ProtectedRoute>
             }
@@ -209,6 +215,14 @@ export const AppRouter: React.FC = () => {
             element={
               <ProtectedRoute module="system_settings" feature="appearance">
                 <AppearanceThemesPage />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="admin/authentication"
+            element={
+              <ProtectedRoute module="system_settings" feature="business_info">
+                <AuthSettingsPage />
               </ProtectedRoute>
             }
           />

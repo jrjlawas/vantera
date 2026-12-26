@@ -1,5 +1,7 @@
 import {
+  GoogleAuthProvider,
   signInWithEmailAndPassword,
+  signInWithPopup,
   signOut,
   sendPasswordResetEmail,
   sendSignInLinkToEmail,
@@ -7,7 +9,7 @@ import {
   signInWithEmailLink,
   User,
 } from 'firebase/auth';
-import { doc, getDoc, serverTimestamp, updateDoc } from 'firebase/firestore';
+import { doc, getDoc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
 import { auth, db } from '@/services/firebase/config';
 import { recordAuditLog } from '@/services/operations/auditService';
 
@@ -43,6 +45,12 @@ async function validateAndAuditSession(user: User, method: string): Promise<void
     });
   }
 
+  await setDoc(
+    doc(db, 'userPresence', user.uid),
+    { uid: user.uid, state: 'online', lastSeen: serverTimestamp(), clientUpdatedAt: Date.now() },
+    { merge: true },
+  ).catch(() => {});
+
   await recordAuditLog({
     actorUid: user.uid,
     actorName: `${userData.firstName} ${userData.lastName}`,
@@ -73,6 +81,13 @@ export const authService = {
     await validateAndAuditSession(cred.user, 'Username & Password');
   },
 
+  async loginWithGoogle(): Promise<void> {
+    const provider = new GoogleAuthProvider();
+    provider.setCustomParameters({ prompt: 'select_account' });
+    const cred = await signInWithPopup(auth, provider);
+    await validateAndAuditSession(cred.user, 'Google / Gmail');
+  },
+
   async requestMagicLink(email: string): Promise<void> {
     const actionCodeSettings = {
       url: `${window.location.origin}/auth/magic-callback`,
@@ -100,6 +115,13 @@ export const authService = {
   },
 
   async logout(): Promise<void> {
+    if (auth.currentUser) {
+      await setDoc(
+        doc(db, 'userPresence', auth.currentUser.uid),
+        { uid: auth.currentUser.uid, state: 'offline', lastSeen: serverTimestamp(), clientUpdatedAt: Date.now() },
+        { merge: true },
+      ).catch(() => {});
+    }
     await signOut(auth);
   },
 };
