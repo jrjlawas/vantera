@@ -56,5 +56,26 @@ describe('VANTERA RBAC Store', () => {
     const full = buildFullAdminPermissions();
     expect(full['audit_logs.logs.View']).toBe('All Records');
     expect(full['communications.retention.Manage']).toBe('All Records');
+    expect(full['approval_management.approvals.View']).toBe('All Records');
+    expect(full['approval_management.approvals.Approve']).toBe('All Records');
+    expect(full['approval_management.approvals.Manage']).toBe('All Records');
+    expect(full['dashboard.customize_widgets.Manage']).toBe('All Records');
+  });
+
+  it('grants Platform Super Administrator full All Records access even if Firestore role permissions predate new modules', () => {
+    useAuthStore.getState().setProfile({ ...activeProfile, roleId: 'super_admin' });
+    useAuthStore.getState().setRole({
+      ...managerRole,
+      id: 'super_admin',
+      name: 'Platform Super Administrator',
+      isSystemProtected: true,
+      permissions: {},
+    });
+
+    expect(useAuthStore.getState().hasPermission('approval_management', 'approvals', 'View')).toBe(true);
+    expect(useAuthStore.getState().hasPermission('approval_management', 'approvals', 'Approve')).toBe(true);
+    expect(useAuthStore.getState().hasPermission('approval_management', 'approvals', 'Reject')).toBe(true);
+    expect(useAuthStore.getState().hasPermission('dashboard', 'customize_widgets', 'Manage')).toBe(true);
+    expect(useAuthStore.getState().getDataScope('approval_management', 'approvals', 'View')).toBe('All Records');
   });
 });

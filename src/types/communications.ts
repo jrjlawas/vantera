@@ -43,6 +43,8 @@ export interface ChatMessage {
     storagePath: string;
   }[];
   mentions?: string[];
+  messageTag?: 'important' | 'notice';
+  gifUrl?: string;
   reactions?: Record<string, string[]>; // emoji -> uid[]
   isEdited?: boolean;
   isDeleted?: boolean;

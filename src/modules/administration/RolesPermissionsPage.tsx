@@ -68,7 +68,12 @@ export const RolesPermissionsPage: React.FC = () => {
   });
 
   const activeRole = roles.find((r) => r.id === selectedRoleId) ?? roles[0];
-  const currentPerms = dirty ? draftPermissions : (activeRole?.permissions ?? {});
+  const isProtectedSuperAdmin = Boolean(activeRole?.isSystemProtected || activeRole?.id === 'super_admin');
+  const currentPerms = dirty
+    ? draftPermissions
+    : isProtectedSuperAdmin
+      ? { ...buildFullAdminPermissions(), ...(activeRole?.permissions ?? {}) }
+      : (activeRole?.permissions ?? {});
 
   const filteredCatalog = useMemo(() => {
     const term = searchTerm.trim().toLowerCase();

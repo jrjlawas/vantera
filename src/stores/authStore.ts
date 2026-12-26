@@ -36,6 +36,9 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     if (!profile || profile.status !== 'Active' || !role || !role.isActive || role.isArchived) {
       return false;
     }
+    if (role.id === 'super_admin' || role.isSystemProtected) {
+      return true;
+    }
     const key = buildPermissionKey(module, feature, action);
     return Boolean(role.permissions?.[key]);
   },
@@ -43,6 +46,9 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     const { profile, role } = get();
     if (!profile || profile.status !== 'Active' || !role || !role.isActive || role.isArchived) {
       return null;
+    }
+    if (role.id === 'super_admin' || role.isSystemProtected) {
+      return 'All Records';
     }
     const key = buildPermissionKey(module, feature, action);
     return role.permissions?.[key] ?? null;

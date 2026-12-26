@@ -176,7 +176,7 @@ export const ReportsPage: React.FC = () => {
             label="Date Range"
             value={preset}
             onChange={(e) => handlePresetChange(e.target.value as DatePreset)}
-            sx={{ minWidth: 170 }}
+            sx={{ minWidth: 170, width: { xs: '100%', sm: 'auto' } }}
           >
             <MenuItem value="7d">Last 7 Days</MenuItem>
             <MenuItem value="30d">Last 30 Days</MenuItem>
@@ -195,6 +195,7 @@ export const ReportsPage: React.FC = () => {
               setPreset('custom');
               setStartDate(e.target.value);
             }}
+            sx={{ width: { xs: 'calc(50% - 8px)', sm: 'auto' } }}
           />
           <TextField
             size="small"
@@ -206,6 +207,7 @@ export const ReportsPage: React.FC = () => {
               setPreset('custom');
               setEndDate(e.target.value);
             }}
+            sx={{ width: { xs: 'calc(50% - 8px)', sm: 'auto' } }}
           />
           <Chip label={`Scope: ${data?.scopeApplied ?? scope ?? 'All Records'}`} size="small" variant="outlined" />
         </CardContent>

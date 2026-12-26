@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo } from 'react';
-import { ThemeProvider, createTheme, CssBaseline, useMediaQuery } from '@mui/material';
+import { ThemeProvider, createTheme, CssBaseline, responsiveFontSizes, useMediaQuery } from '@mui/material';
 import { doc, onSnapshot } from 'firebase/firestore';
 import { db } from '@/services/firebase/config';
 import { AppearanceSettings } from '@/types/common';
@@ -42,7 +42,7 @@ export const VanteraThemeProvider: React.FC<Props> = ({ children }) => {
     const paletteTokens =
       effectiveMode === 'dark' ? appearance.dark : appearance.light;
 
-    return createTheme({
+    const baseTheme = createTheme({
       palette: {
         mode: effectiveMode,
         primary: { main: paletteTokens.primary },
@@ -106,8 +106,36 @@ export const VanteraThemeProvider: React.FC<Props> = ({ children }) => {
             },
           },
         },
+        MuiCssBaseline: {
+          styleOverrides: {
+            html: {
+              overflowX: 'hidden',
+            },
+            body: {
+              overflowX: 'hidden',
+              WebkitTapHighlightColor: 'transparent',
+            },
+          },
+        },
+        MuiTableContainer: {
+          styleOverrides: {
+            root: {
+              overflowX: 'auto',
+              WebkitOverflowScrolling: 'touch',
+            },
+          },
+        },
+        MuiDialog: {
+          styleOverrides: {
+            paper: {
+              margin: 12,
+              width: 'calc(100% - 24px)',
+            },
+          },
+        },
       },
     });
+    return responsiveFontSizes(baseTheme);
   }, [effectiveMode, appearance]);
 
   return (

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AppBar,
   Avatar,
@@ -60,6 +60,7 @@ import {
 import { db } from '@/services/firebase/config';
 import { useAuthStore } from '@/stores/authStore';
 import { useUiStore } from '@/stores/uiStore';
+import { playChatPing } from '@/utils/sound';
 import { BrandLogo } from '@/components/common/BrandLogo';
 import { authService } from '@/services/authentication/authService';
 import { PermissionAction } from '@/types/auth';
@@ -120,9 +121,12 @@ export const AppShell: React.FC = () => {
     { id: string; workRequestId: string; requestNumber?: string; requestTitle?: string }[]
   >([]);
 
+  const notifInitializedRef = useRef(false);
+
   // Subscribe to real-time in-app notifications (Communications & Approval assignments)
   useEffect(() => {
     if (!profile?.uid) return;
+    notifInitializedRef.current = false;
     const q = query(
       collection(db, 'inAppNotifications'),
       where('recipientUid', '==', profile.uid),
@@ -137,6 +141,17 @@ export const AppShell: React.FC = () => {
     const unsub = onSnapshot(
       q,
       (snap) => {
+        if (notifInitializedRef.current) {
+          const hasNewChat = snap.docChanges().some((c) => {
+            if (c.type !== 'added') return false;
+            const d = c.doc.data();
+            return d.type === 'communication' && d.isRead === false;
+          });
+          if (hasNewChat) {
+            playChatPing();
+          }
+        }
+        notifInitializedRef.current = true;
         const list = snap.docs
           .map((d) => ({
             id: d.id,
@@ -426,7 +441,7 @@ export const AppShell: React.FC = () => {
               <Typography variant="h6" noWrap sx={{ fontSize: '1.05rem', fontWeight: 700 }}>
                 {pageTitle}
               </Typography>
-              <Breadcrumbs aria-label="breadcrumb" sx={{ fontSize: '0.75rem' }}>
+              <Breadcrumbs aria-label="breadcrumb" sx={{ fontSize: '0.75rem', display: { xs: 'none', sm: 'block' } }}>
                 <RouterLink to="/" style={{ color: 'inherit', textDecoration: 'none' }}>
                   Home
                 </RouterLink>
@@ -494,7 +509,7 @@ export const AppShell: React.FC = () => {
           onClose={() => setNotifAnchor(null)}
           anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }}
         >
-          <Box sx={{ p: 2, width: 350, maxHeight: 440, overflowY: 'auto' }}>
+          <Box sx={{ p: 2, width: { xs: 'calc(100vw - 24px)', sm: 350 }, maxWidth: 360, maxHeight: 440, overflowY: 'auto' }}>
             <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <Typography variant="subtitle2" fontWeight={700}>
                 Notification Center ({unreadCount})
@@ -605,7 +620,7 @@ export const AppShell: React.FC = () => {
           </MenuItem>
         </Menu>
 
-        <Box component="main" sx={{ flex: 1, p: { xs: 2, md: 3 }, maxWidth: 1600, width: '100%', mx: 'auto' }}>
+        <Box component="main" sx={{ flex: 1, minWidth: 0, p: { xs: 1.5, sm: 2, md: 3 }, maxWidth: 1600, width: '100%', mx: 'auto' }}>
           <Outlet />
         </Box>
       </Box>

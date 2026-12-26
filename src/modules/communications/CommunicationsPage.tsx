@@ -18,13 +18,34 @@ import {
   ListItemButton,
   ListItemText,
   MenuItem,
+  Paper,
+  Popover,
   TextField,
+  Tooltip,
   Typography,
+  useMediaQuery,
+  useTheme,
 } from '@mui/material';
-import { Add, Campaign, ExitToApp, Forum, Group, Person, Reply, Send } from '@mui/icons-material';
+import {
+  Add,
+  ArrowBack,
+  Campaign,
+  EmojiEmotions,
+  ExitToApp,
+  Forum,
+  GifBox,
+  Group,
+  People,
+  Person,
+  PersonAdd,
+  PersonRemove,
+  Reply,
+  Send,
+} from '@mui/icons-material';
 import {
   addDoc,
   arrayRemove,
+  arrayUnion,
   collection,
   deleteField,
   doc,
@@ -43,8 +64,40 @@ import { recordAuditLog } from '@/services/operations/auditService';
 import { UserProfile } from '@/types/auth';
 import { ChatMessage, Conversation, ConversationType } from '@/types/communications';
 import { useAuthStore } from '@/stores/authStore';
+import { playChatPing } from '@/utils/sound';
+
+const EMOJI_LIST = [
+  '👍', '👏', '🎉', '🔥', '✅', '⚡', '🚀', '💯',
+  '😊', '😄', '🙏', '🤝', '👀', '💡', '📌', '⚠️',
+  '🚨', '🛠️', '📋', '📦', '🏆', '☕', '❤️', '😅',
+];
+
+const makeAnimatedStickerSvg = (bg: string, accent: string, emoji: string, label: string) =>
+  `data:image/svg+xml;utf8,${encodeURIComponent(
+    `<svg xmlns="http://www.w3.org/2000/svg" width="220" height="120" viewBox="0 0 220 120">` +
+      `<rect width="220" height="120" rx="14" fill="${bg}"/>` +
+      `<rect x="6" y="6" width="208" height="108" rx="10" fill="none" stroke="${accent}" stroke-width="2" stroke-dasharray="8 4">` +
+      `<animate attributeName="stroke-dashoffset" from="0" to="24" dur="1.2s" repeatCount="indefinite"/></rect>` +
+      `<text x="110" y="58" text-anchor="middle" font-size="36">${emoji}` +
+      `<animateTransform attributeName="transform" type="scale" values="1;1.14;1" dur="1.1s" repeatCount="indefinite" additive="sum"/></text>` +
+      `<text x="110" y="94" text-anchor="middle" font-family="Inter,Arial,sans-serif" font-weight="700" font-size="14" fill="#ffffff">${label}</text>` +
+      `</svg>`,
+  )}`;
+
+const CURATED_GIFS: { id: string; title: string; url: string }[] = [
+  { id: 'approved', title: 'Approved', url: makeAnimatedStickerSvg('#065F46', '#34D399', '✅', 'APPROVED!') },
+  { id: 'thumbsup', title: 'Thumbs Up', url: makeAnimatedStickerSvg('#1E3A5F', '#60A5FA', '👍', 'SOUNDS GOOD!') },
+  { id: 'onit', title: 'On It', url: makeAnimatedStickerSvg('#312E81', '#A5B4FC', '⚡', 'ON IT!') },
+  { id: 'celebrate', title: 'Celebrate', url: makeAnimatedStickerSvg('#7C2D12', '#FDBA74', '🎉', 'GREAT JOB!') },
+  { id: 'highfive', title: 'High Five', url: makeAnimatedStickerSvg('#0F1E36', '#C5A059', '🤝', 'TEAMWORK!') },
+  { id: 'urgent', title: 'Urgent Alert', url: makeAnimatedStickerSvg('#7F1D1D', '#FCA5A5', '🚨', 'URGENT!') },
+  { id: 'working', title: 'Working', url: makeAnimatedStickerSvg('#374151', '#93C5FD', '🛠️', 'IN PROGRESS') },
+  { id: 'coffee', title: 'Coffee Break', url: makeAnimatedStickerSvg('#451A03', '#FCD34D', '☕', 'BREAK TIME') },
+];
 
 export const CommunicationsPage: React.FC = () => {
+  const theme = useTheme();
+  const isCompactScreen = useMediaQuery(theme.breakpoints.down('md'));
   const { profile } = useAuthStore();
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [users, setUsers] = useState<UserProfile[]>([]);
@@ -57,6 +110,12 @@ export const CommunicationsPage: React.FC = () => {
 
   const [createOpen, setCreateOpen] = useState(false);
   const [exitOpen, setExitOpen] = useState(false);
+  const [participantsOpen, setParticipantsOpen] = useState(false);
+  const [addParticipantUser, setAddParticipantUser] = useState<UserProfile | null>(null);
+  const [emojiAnchor, setEmojiAnchor] = useState<HTMLElement | null>(null);
+  const [gifAnchor, setGifAnchor] = useState<HTMLElement | null>(null);
+  const [gifSearch, setGifSearch] = useState('');
+  const [customGifUrl, setCustomGifUrl] = useState('');
   const [newConvName, setNewConvName] = useState('');
   const [newConvType, setNewConvType] = useState<ConversationType>('direct');
   const [selectedDmUser, setSelectedDmUser] = useState<UserProfile | null>(null);
@@ -151,17 +210,27 @@ export const CommunicationsPage: React.FC = () => {
       setMessages([]);
       return;
     }
+    let initialized = false;
     const q = query(
       collection(db, 'conversations', activeConv.id, 'messages'),
       orderBy('createdAt', 'desc'),
       limit(100),
     );
     const unsub = onSnapshot(q, (snap) => {
+      if (initialized) {
+        const incoming = snap.docChanges().some(
+          (c) => c.type === 'added' && c.doc.data().senderUid !== profile?.uid,
+        );
+        if (incoming) {
+          playChatPing();
+        }
+      }
+      initialized = true;
       const latest = snap.docs.map((d) => ({ id: d.id, ...d.data() }) as ChatMessage).reverse();
       setMessages(latest);
     });
     return () => unsub();
-  }, [activeConv]);
+  }, [activeConv, profile?.uid]);
 
   // Always scroll to the latest message and mark active conversation notifications as read
   useEffect(() => {
@@ -265,11 +334,39 @@ export const CommunicationsPage: React.FC = () => {
     setActiveConv(null);
   };
 
-  const handleSendMessage = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!activeConv || !profile || !draftText.trim()) return;
+  const handleSendMessage = async (e?: React.FormEvent, gifOverrideUrl?: string) => {
+    e?.preventDefault();
+    if (!activeConv || !profile) return;
+    const rawText = draftText.trim();
+    if (!rawText && !gifOverrideUrl) return;
 
-    const text = draftText.trim();
+    let messageTag: 'important' | 'notice' | undefined;
+    let cleanText = rawText;
+    if (/^\/important(?:\s+|$)/i.test(rawText)) {
+      messageTag = 'important';
+      cleanText = rawText.replace(/^\/important\s*/i, '').trim() || 'Important Update';
+    } else if (/^\/notice(?:\s+|$)/i.test(rawText)) {
+      messageTag = 'notice';
+      cleanText = rawText.replace(/^\/notice\s*/i, '').trim() || 'Official Notice';
+    }
+
+    // Resolve @everyone and @User mentions
+    const mentions: string[] = [];
+    if (/@everyone\b/i.test(cleanText)) {
+      mentions.push('everyone');
+    }
+    for (const uid of activeConv.participantUids) {
+      const u = users.find((usr) => usr.uid === uid);
+      if (!u) continue;
+      const fullName = `${u.firstName} ${u.lastName}`;
+      if (
+        cleanText.toLowerCase().includes(`@${fullName.toLowerCase()}`) ||
+        cleanText.toLowerCase().includes(`@${u.username.toLowerCase()}`)
+      ) {
+        mentions.push(uid);
+      }
+    }
+
     setDraftText('');
     setReplyTarget(null);
     clearTypingIndicator(activeConv.id);
@@ -278,14 +375,25 @@ export const CommunicationsPage: React.FC = () => {
       conversationId: activeConv.id,
       senderUid: profile.uid,
       senderName: `${profile.firstName} ${profile.lastName}`,
-      text,
+      text: cleanText,
+      ...(messageTag ? { messageTag } : {}),
+      ...(gifOverrideUrl ? { gifUrl: gifOverrideUrl } : {}),
+      ...(mentions.length > 0 ? { mentions } : {}),
       replyToMessageId: replyTarget?.id ?? null,
       replyToPreview: replyTarget?.text?.slice(0, 80) ?? null,
       createdAt: serverTimestamp(),
     });
 
+    const previewText = gifOverrideUrl
+      ? cleanText
+        ? `${cleanText} [GIF]`
+        : '[GIF]'
+      : messageTag
+        ? `[${messageTag.toUpperCase()}] ${cleanText}`
+        : cleanText;
+
     await updateDoc(doc(db, 'conversations', activeConv.id), {
-      lastMessageText: text.slice(0, 100),
+      lastMessageText: previewText.slice(0, 100),
       lastMessageAt: serverTimestamp(),
       lastMessageBy: profile.uid,
       updatedAt: serverTimestamp(),
@@ -293,18 +401,141 @@ export const CommunicationsPage: React.FC = () => {
 
     // Notify other participants in-app
     const recipients = activeConv.participantUids.filter((id) => id !== profile.uid);
+    const mentionEveryone = mentions.includes('everyone');
     for (const recipientUid of recipients) {
+      const isMentioned = mentionEveryone || mentions.includes(recipientUid);
+      const titlePrefix = messageTag
+        ? `[${messageTag.toUpperCase()}] `
+        : isMentioned
+          ? 'Mention: '
+          : 'New message from ';
       await addDoc(collection(db, 'inAppNotifications'), {
         recipientUid,
         type: 'communication',
-        title: `New message from ${profile.firstName} ${profile.lastName}`,
-        body: text.slice(0, 100),
+        title: `${titlePrefix}${profile.firstName} ${profile.lastName}`,
+        body: previewText.slice(0, 100),
         targetPath: '/communications',
         relatedId: activeConv.id,
         isRead: false,
         createdAt: serverTimestamp(),
       });
     }
+  };
+
+  const isOrganizer = Boolean(
+    profile &&
+      activeConv &&
+      activeConv.type !== 'direct' &&
+      (activeConv.ownerUid === profile.uid || activeConv.adminUids?.includes(profile.uid)),
+  );
+
+  const handleAddParticipant = async () => {
+    if (!activeConv || !profile || !addParticipantUser || !isOrganizer) return;
+    if (activeConv.participantUids.includes(addParticipantUser.uid)) {
+      setAddParticipantUser(null);
+      return;
+    }
+    const target = addParticipantUser;
+    await updateDoc(doc(db, 'conversations', activeConv.id), {
+      participantUids: arrayUnion(target.uid),
+      updatedAt: serverTimestamp(),
+    });
+    setActiveConv({
+      ...activeConv,
+      participantUids: [...activeConv.participantUids, target.uid],
+    });
+    await recordAuditLog({
+      actorUid: profile.uid,
+      actorName: `${profile.firstName} ${profile.lastName}`,
+      action: 'ADD_PARTICIPANT',
+      module: 'Communications',
+      feature: 'Membership',
+      targetRecordId: activeConv.id,
+      targetDisplayName: getConversationTitle(activeConv),
+      description: `Added ${target.firstName} ${target.lastName} to conversation`,
+    });
+    setAddParticipantUser(null);
+  };
+
+  const handleRemoveParticipant = async (targetUid: string) => {
+    if (!activeConv || !profile || !isOrganizer) return;
+    if (targetUid === activeConv.ownerUid) return;
+    const targetUser = users.find((u) => u.uid === targetUid);
+    await updateDoc(doc(db, 'conversations', activeConv.id), {
+      participantUids: arrayRemove(targetUid),
+      adminUids: arrayRemove(targetUid),
+      updatedAt: serverTimestamp(),
+    });
+    setActiveConv({
+      ...activeConv,
+      participantUids: activeConv.participantUids.filter((id) => id !== targetUid),
+      adminUids: (activeConv.adminUids ?? []).filter((id) => id !== targetUid),
+    });
+    await recordAuditLog({
+      actorUid: profile.uid,
+      actorName: `${profile.firstName} ${profile.lastName}`,
+      action: 'REMOVE_PARTICIPANT',
+      module: 'Communications',
+      feature: 'Membership',
+      targetRecordId: activeConv.id,
+      targetDisplayName: getConversationTitle(activeConv),
+      description: `Removed ${targetUser ? `${targetUser.firstName} ${targetUser.lastName}` : targetUid} from conversation`,
+    });
+  };
+
+  const mentionMatch = draftText.match(/(?:^|\s)@([a-zA-Z0-9_ ]{0,25})$/);
+  const mentionQuery = mentionMatch ? mentionMatch[1].trim().toLowerCase() : null;
+  const showSlashCommands = draftText.startsWith('/') && !draftText.includes(' ');
+
+  const mentionSuggestions =
+    mentionQuery !== null && activeConv
+      ? [
+          ...('everyone'.includes(mentionQuery)
+            ? [{ uid: 'everyone', label: '@everyone', sub: 'Notify all participants' }]
+            : []),
+          ...activeConv.participantUids
+            .map((uid) => users.find((u) => u.uid === uid))
+            .filter((u): u is UserProfile => Boolean(u && u.uid !== profile?.uid))
+            .filter((u) => {
+              const name = `${u.firstName} ${u.lastName}`.toLowerCase();
+              return !mentionQuery || name.includes(mentionQuery) || u.username.toLowerCase().includes(mentionQuery);
+            })
+            .slice(0, 6)
+            .map((u) => ({
+              uid: u.uid,
+              label: `@${u.firstName} ${u.lastName}`,
+              sub: `@${u.username}`,
+            })),
+        ]
+      : [];
+
+  const insertMention = (mentionText: string) => {
+    const replaced = draftText.replace(/@([a-zA-Z0-9_ ]{0,25})$/, `${mentionText} `);
+    handleDraftChange(replaced);
+  };
+
+  const renderMessageText = (text: string) => {
+    if (!text) return null;
+    const parts = text.split(/(@everyone|@[A-Za-z0-9_]+(?:\s+[A-Za-z0-9_]+)?)/g);
+    return parts.map((part, idx) =>
+      part.startsWith('@') ? (
+        <Box
+          key={idx}
+          component="span"
+          sx={{
+            fontWeight: 700,
+            color: part.toLowerCase() === '@everyone' ? 'error.main' : 'primary.main',
+            bgcolor: 'action.selected',
+            px: 0.5,
+            borderRadius: 0.75,
+          }}
+        >
+          {part}
+        </Box>
+      ) : (
+        <React.Fragment key={idx}>{part}</React.Fragment>
+      ),
+    );
   };
 
   const startDirectChatWithUser = async (targetUser: UserProfile) => {
@@ -438,8 +669,17 @@ export const CommunicationsPage: React.FC = () => {
         </Box>
       </Box>
 
-      <Card sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: '300px 1fr' }, minHeight: 540 }}>
-        <Box sx={{ borderRight: '1px solid', borderColor: 'divider', overflowY: 'auto', display: 'flex', flexDirection: 'column' }}>
+      <Card sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: '300px 1fr' }, minHeight: { xs: 'calc(100vh - 220px)', md: 540 } }}>
+        <Box
+          sx={{
+            borderRight: { xs: 'none', md: '1px solid' },
+            borderColor: 'divider',
+            overflowY: 'auto',
+            display: isCompactScreen && activeConv ? 'none' : 'flex',
+            flexDirection: 'column',
+            maxHeight: { xs: 'calc(100vh - 220px)', md: 540 },
+          }}
+        >
           <Typography variant="caption" sx={{ px: 2, pt: 1.5, pb: 0.5, fontWeight: 700, color: 'text.secondary', letterSpacing: '0.06em' }}>
             CONVERSATIONS
           </Typography>
@@ -546,7 +786,14 @@ export const CommunicationsPage: React.FC = () => {
           </List>
         </Box>
 
-        <Box sx={{ display: 'flex', flexDirection: 'column', height: 540 }}>
+        <Box
+          sx={{
+            display: isCompactScreen && !activeConv ? 'none' : 'flex',
+            flexDirection: 'column',
+            height: { xs: 'calc(100vh - 220px)', md: 540 },
+            minHeight: 420,
+          }}
+        >
           {activeConv ? (
             <>
               <Box
@@ -559,7 +806,12 @@ export const CommunicationsPage: React.FC = () => {
                   alignItems: 'center',
                 }}
               >
-                <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}>
+                <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, minWidth: 0 }}>
+                  {isCompactScreen && (
+                    <IconButton size="small" onClick={() => setActiveConv(null)} aria-label="Back to conversations">
+                      <ArrowBack fontSize="small" />
+                    </IconButton>
+                  )}
                   {activeConv.type === 'direct' && profile && (() => {
                     const otherUid = activeConv.participantUids.find((id) => id !== profile.uid);
                     const otherUser = otherUid ? users.find((u) => u.uid === otherUid) : undefined;
@@ -585,8 +837,18 @@ export const CommunicationsPage: React.FC = () => {
                     </Typography>
                   </Box>
                 </Box>
-                <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+                <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
                   <Chip size="small" label={activeConv.visibility ?? 'private'} variant="outlined" />
+                  {activeConv.type !== 'direct' && (
+                    <Button
+                      size="small"
+                      variant="outlined"
+                      startIcon={<People />}
+                      onClick={() => setParticipantsOpen(true)}
+                    >
+                      Participants ({activeConv.participantUids.length})
+                    </Button>
+                  )}
                   <Button
                     size="small"
                     color="error"
@@ -607,10 +869,25 @@ export const CommunicationsPage: React.FC = () => {
                       p: 1.5,
                       borderRadius: 2,
                       bgcolor: m.senderUid === profile?.uid ? 'action.selected' : 'action.hover',
-                      maxWidth: '80%',
+                      maxWidth: { xs: '92%', sm: '80%' },
                       alignSelf: m.senderUid === profile?.uid ? 'flex-end' : 'flex-start',
+                      ...(m.messageTag === 'important'
+                        ? { border: '1.5px solid', borderColor: 'error.main' }
+                        : m.messageTag === 'notice'
+                          ? { border: '1.5px solid', borderColor: 'warning.main' }
+                          : {}),
                     }}
                   >
+                    {m.messageTag && (
+                      <Box sx={{ mb: 0.5 }}>
+                        <Chip
+                          size="small"
+                          label={m.messageTag === 'important' ? 'IMPORTANT' : 'NOTICE'}
+                          color={m.messageTag === 'important' ? 'error' : 'warning'}
+                          sx={{ height: 20, fontSize: '0.68rem', fontWeight: 700 }}
+                        />
+                      </Box>
+                    )}
                     {m.replyToPreview && (
                       <Typography
                         variant="caption"
@@ -620,10 +897,22 @@ export const CommunicationsPage: React.FC = () => {
                         Replying to: {m.replyToPreview}
                       </Typography>
                     )}
-                    <Typography variant="caption" fontWeight={700} color="primary">
+                    <Typography variant="caption" fontWeight={700} color="primary" display="block">
                       {m.senderName}
                     </Typography>
-                    <Typography variant="body2">{m.text}</Typography>
+                    {m.text && (
+                      <Typography variant="body2" sx={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
+                        {renderMessageText(m.text)}
+                      </Typography>
+                    )}
+                    {m.gifUrl && (
+                      <Box
+                        component="img"
+                        src={m.gifUrl}
+                        alt="GIF attachment"
+                        sx={{ mt: 0.75, maxWidth: 220, width: '100%', borderRadius: 1.5, display: 'block' }}
+                      />
+                    )}
                     <Box sx={{ display: 'flex', gap: 0.5, mt: 0.5 }}>
                       <IconButton size="small" onClick={() => setReplyTarget(m)} title="Reply">
                         <Reply fontSize="inherit" />
@@ -699,20 +988,82 @@ export const CommunicationsPage: React.FC = () => {
                 </Box>
               )}
 
+              {/* Slash Command Suggestions (/important, /notice) */}
+              {showSlashCommands && (
+                <Paper elevation={3} sx={{ mx: 1.5, mb: 0.5, border: '1px solid', borderColor: 'divider' }}>
+                  <List dense disablePadding>
+                    <ListItemButton
+                      onClick={() => handleDraftChange('/important ')}
+                      sx={{ py: 0.75 }}
+                    >
+                      <ListItemText
+                        primary="/important <message>"
+                        secondary="Highlight message as IMPORTANT alert"
+                        primaryTypographyProps={{ fontWeight: 700, fontSize: '0.82rem', color: 'error.main' }}
+                        secondaryTypographyProps={{ fontSize: '0.72rem' }}
+                      />
+                    </ListItemButton>
+                    <ListItemButton
+                      onClick={() => handleDraftChange('/notice ')}
+                      sx={{ py: 0.75 }}
+                    >
+                      <ListItemText
+                        primary="/notice <message>"
+                        secondary="Tag message as an official NOTICE"
+                        primaryTypographyProps={{ fontWeight: 700, fontSize: '0.82rem', color: 'warning.main' }}
+                        secondaryTypographyProps={{ fontSize: '0.72rem' }}
+                      />
+                    </ListItemButton>
+                  </List>
+                </Paper>
+              )}
+
+              {/* @Mention Suggestions (@everyone or @user) */}
+              {mentionSuggestions.length > 0 && (
+                <Paper elevation={3} sx={{ mx: 1.5, mb: 0.5, maxHeight: 180, overflowY: 'auto', border: '1px solid', borderColor: 'divider' }}>
+                  <List dense disablePadding>
+                    {mentionSuggestions.map((s) => (
+                      <ListItemButton key={s.uid} onClick={() => insertMention(s.label)} sx={{ py: 0.5 }}>
+                        <ListItemText
+                          primary={s.label}
+                          secondary={s.sub}
+                          primaryTypographyProps={{
+                            fontWeight: 700,
+                            fontSize: '0.82rem',
+                            color: s.uid === 'everyone' ? 'error.main' : 'primary.main',
+                          }}
+                          secondaryTypographyProps={{ fontSize: '0.72rem' }}
+                        />
+                      </ListItemButton>
+                    ))}
+                  </List>
+                </Paper>
+              )}
+
               <Box
                 component="form"
-                onSubmit={handleSendMessage}
-                sx={{ p: 1.5, borderTop: '1px solid', borderColor: 'divider', display: 'flex', gap: 1 }}
+                onSubmit={(e) => handleSendMessage(e)}
+                sx={{ p: 1.5, borderTop: '1px solid', borderColor: 'divider', display: 'flex', gap: 0.75, alignItems: 'center' }}
               >
+                <Tooltip title="Insert Emoji">
+                  <IconButton size="small" onClick={(e) => setEmojiAnchor(e.currentTarget)}>
+                    <EmojiEmotions fontSize="small" />
+                  </IconButton>
+                </Tooltip>
+                <Tooltip title="Send GIF">
+                  <IconButton size="small" onClick={(e) => setGifAnchor(e.currentTarget)}>
+                    <GifBox fontSize="small" />
+                  </IconButton>
+                </Tooltip>
                 <TextField
                   size="small"
                   fullWidth
-                  placeholder="Write an internal message..."
+                  placeholder="Message... (use @ to mention, /important or /notice)"
                   value={draftText}
                   onChange={(e) => handleDraftChange(e.target.value)}
                   onBlur={() => clearTypingIndicator()}
                 />
-                <Button type="submit" variant="contained" endIcon={<Send />}>
+                <Button type="submit" variant="contained" endIcon={<Send />} sx={{ flexShrink: 0 }}>
                   Send
                 </Button>
               </Box>
@@ -831,6 +1182,162 @@ export const CommunicationsPage: React.FC = () => {
           </Button>
         </DialogActions>
       </Dialog>
+
+      {/* Participants Management Dialog */}
+      <Dialog open={participantsOpen} onClose={() => setParticipantsOpen(false)} maxWidth="sm" fullWidth>
+        <DialogTitle>
+          Participants — {activeConv ? getConversationTitle(activeConv) : ''}
+        </DialogTitle>
+        <DialogContent sx={{ display: 'flex', flexDirection: 'column', gap: 2, pt: '12px !important' }}>
+          {isOrganizer && activeConv && (
+            <Box sx={{ display: 'flex', gap: 1, alignItems: 'center' }}>
+              <Autocomplete
+                fullWidth
+                size="small"
+                options={users.filter((u) => !activeConv.participantUids.includes(u.uid))}
+                value={addParticipantUser}
+                onChange={(_, val) => setAddParticipantUser(val)}
+                getOptionLabel={(u) => `${u.firstName} ${u.lastName} (@${u.username})`}
+                renderInput={(params) => <TextField {...params} label="Add Participant" />}
+              />
+              <Button
+                variant="contained"
+                startIcon={<PersonAdd />}
+                disabled={!addParticipantUser}
+                onClick={handleAddParticipant}
+                sx={{ flexShrink: 0 }}
+              >
+                Add
+              </Button>
+            </Box>
+          )}
+          <List dense disablePadding>
+            {(activeConv?.participantUids ?? []).map((uid) => {
+              const u = users.find((usr) => usr.uid === uid);
+              const isOwner = activeConv?.ownerUid === uid;
+              const isAdmin = activeConv?.adminUids?.includes(uid);
+              const online = isUserOnline(uid);
+              return (
+                <ListItemButton key={uid} disableRipple sx={{ borderRadius: 1 }}>
+                  <Avatar src={u?.profilePicture || undefined} sx={{ width: 34, height: 34, mr: 1.5, fontSize: '0.8rem' }}>
+                    {u ? `${u.firstName[0]}${u.lastName[0]}` : <Person />}
+                  </Avatar>
+                  <ListItemText
+                    primary={u ? `${u.firstName} ${u.lastName}` : uid}
+                    secondary={u ? `@${u.username} • ${online ? 'Online' : 'Offline'}` : online ? 'Online' : 'Offline'}
+                  />
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+                    <Chip
+                      size="small"
+                      label={isOwner ? 'Organizer' : isAdmin ? 'Admin' : 'Member'}
+                      color={isOwner ? 'primary' : 'default'}
+                      variant="outlined"
+                    />
+                    {isOrganizer && !isOwner && (
+                      <Tooltip title="Remove participant">
+                        <IconButton size="small" color="error" onClick={() => handleRemoveParticipant(uid)}>
+                          <PersonRemove fontSize="small" />
+                        </IconButton>
+                      </Tooltip>
+                    )}
+                  </Box>
+                </ListItemButton>
+              );
+            })}
+          </List>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setParticipantsOpen(false)}>Close</Button>
+        </DialogActions>
+      </Dialog>
+
+      {/* Emoji Picker Popover */}
+      <Popover
+        open={Boolean(emojiAnchor)}
+        anchorEl={emojiAnchor}
+        onClose={() => setEmojiAnchor(null)}
+        anchorOrigin={{ vertical: 'top', horizontal: 'left' }}
+        transformOrigin={{ vertical: 'bottom', horizontal: 'left' }}
+      >
+        <Box sx={{ p: 1.5, width: 264, display: 'grid', gridTemplateColumns: 'repeat(6, 1fr)', gap: 0.5 }}>
+          {EMOJI_LIST.map((em) => (
+            <IconButton
+              key={em}
+              size="small"
+              onClick={() => {
+                handleDraftChange(`${draftText}${em}`);
+                setEmojiAnchor(null);
+              }}
+              sx={{ fontSize: '1.25rem' }}
+            >
+              {em}
+            </IconButton>
+          ))}
+        </Box>
+      </Popover>
+
+      {/* GIF Picker Popover */}
+      <Popover
+        open={Boolean(gifAnchor)}
+        anchorEl={gifAnchor}
+        onClose={() => setGifAnchor(null)}
+        anchorOrigin={{ vertical: 'top', horizontal: 'left' }}
+        transformOrigin={{ vertical: 'bottom', horizontal: 'left' }}
+      >
+        <Box sx={{ p: 1.5, width: { xs: 280, sm: 320 }, display: 'flex', flexDirection: 'column', gap: 1 }}>
+          <TextField
+            size="small"
+            placeholder="Search GIFs..."
+            value={gifSearch}
+            onChange={(e) => setGifSearch(e.target.value)}
+          />
+          <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 1, maxHeight: 240, overflowY: 'auto' }}>
+            {CURATED_GIFS.filter((g) => !gifSearch.trim() || g.title.toLowerCase().includes(gifSearch.toLowerCase())).map((g) => (
+              <Box
+                key={g.id}
+                component="img"
+                src={g.url}
+                alt={g.title}
+                onClick={() => {
+                  setGifAnchor(null);
+                  void handleSendMessage(undefined, g.url);
+                }}
+                sx={{
+                  width: '100%',
+                  borderRadius: 1.5,
+                  cursor: 'pointer',
+                  border: '1px solid',
+                  borderColor: 'divider',
+                  '&:hover': { borderColor: 'primary.main' },
+                }}
+              />
+            ))}
+          </Box>
+          <Divider />
+          <Box sx={{ display: 'flex', gap: 0.75 }}>
+            <TextField
+              size="small"
+              fullWidth
+              placeholder="Or paste GIF URL (https://...)"
+              value={customGifUrl}
+              onChange={(e) => setCustomGifUrl(e.target.value)}
+            />
+            <Button
+              size="small"
+              variant="contained"
+              disabled={!customGifUrl.trim().startsWith('http')}
+              onClick={() => {
+                const url = customGifUrl.trim();
+                setCustomGifUrl('');
+                setGifAnchor(null);
+                void handleSendMessage(undefined, url);
+              }}
+            >
+              Send
+            </Button>
+          </Box>
+        </Box>
+      </Popover>
     </Box>
   );
 };
