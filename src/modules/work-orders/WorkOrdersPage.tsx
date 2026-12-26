@@ -1,0 +1,387 @@
+import React, { useState } from 'react';
+import {
+  Box,
+  Button,
+  Card,
+  Chip,
+  Dialog,
+  DialogActions,
+  DialogContent,
+  DialogTitle,
+  Divider,
+  Drawer,
+  LinearProgress,
+  MenuItem,
+  Slider,
+  TextField,
+  Typography,
+} from '@mui/material';
+import { DataGrid, GridColDef } from '@mui/x-data-grid';
+import { Add, Print, QrCode2, Save, Tune } from '@mui/icons-material';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { collection, getDocs, limit, orderBy, query, where } from 'firebase/firestore';
+import { useNavigate } from 'react-router-dom';
+import { db } from '@/services/firebase/config';
+import {
+  createWorkOrder,
+  regenerateReceiptForRecord,
+  updateWorkOrderExecution,
+} from '@/services/operations/workService';
+import { HalfA4ReceiptDialog, ReceiptViewData } from '@/components/dialogs/HalfA4ReceiptDialog';
+import { PriorityLevel, WorkOrder, WorkOrderStatus, WorkRequestCategory } from '@/types/work';
+import { useAuthStore } from '@/stores/authStore';
+
+export const WorkOrdersPage: React.FC = () => {
+  const queryClient = useQueryClient();
+  const navigate = useNavigate();
+  const { profile, hasPermission } = useAuthStore();
+  const canCreate = hasPermission('work_orders', 'orders', 'Create');
+  const canConfigFields = hasPermission('workflow_management', 'dynamic_fields', 'Manage');
+
+  const [createOpen, setCreateOpen] = useState(false);
+  const [selected, setSelected] = useState<WorkOrder | null>(null);
+  const [receiptData, setReceiptData] = useState<ReceiptViewData | null>(null);
+  const [execState, setExecState] = useState({
+    status: 'In Progress' as WorkOrderStatus,
+    progressPercent: 0,
+    laborTotal: 0,
+    materialsTotal: 0,
+    expensesTotal: 0,
+    completionNotes: '',
+  });
+
+  const [directForm, setDirectForm] = useState({
+    title: '',
+    description: '',
+    categoryId: '',
+    priority: 'Medium' as PriorityLevel,
+    targetCompletionDate: '',
+    instructions: '',
+  });
+
+  const { data: orders = [], isLoading } = useQuery({
+    queryKey: ['work-orders'],
+    queryFn: async () => {
+      const snap = await getDocs(query(collection(db, 'workOrders'), orderBy('createdAt', 'desc'), limit(100)));
+      return snap.docs.map((d) => ({ id: d.id, ...d.data() }) as WorkOrder);
+    },
+  });
+
+  const { data: categories = [] } = useQuery({
+    queryKey: ['work-categories'],
+    queryFn: async () => {
+      const snap = await getDocs(collection(db, 'workRequestCategories'));
+      return snap.docs.map((d) => ({ id: d.id, ...d.data() }) as WorkRequestCategory);
+    },
+  });
+
+  const { data: woLogs = [] } = useQuery({
+    queryKey: ['work-order-history', selected?.id],
+    queryFn: async () => {
+      if (!selected) return [];
+      const snap = await getDocs(
+        query(collection(db, 'workOrderHistory'), where('workOrderId', '==', selected.id), limit(50)),
+      );
+      return snap.docs
+        .map((d) => ({ id: d.id, ...d.data() }) as { id: string; action: string; actorName: string; notes?: string; timestamp?: { toDate?: () => Date } })
+        .sort((a, b) => (b.timestamp?.toDate?.()?.getTime() ?? 0) - (a.timestamp?.toDate?.()?.getTime() ?? 0));
+    },
+    enabled: Boolean(selected?.id),
+  });
+
+  const handleCreateDirect = async () => {
+    if (!profile) return;
+    await createWorkOrder(
+      {
+        source: 'Direct',
+        ...directForm,
+      },
+      profile,
+    );
+    await queryClient.invalidateQueries({ queryKey: ['work-orders'] });
+    setCreateOpen(false);
+  };
+
+  const handleUpdateExecution = async () => {
+    if (!selected || !profile) return;
+    await updateWorkOrderExecution(
+      {
+        workOrderId: selected.id,
+        ...execState,
+      },
+      profile,
+    );
+    await queryClient.invalidateQueries({ queryKey: ['work-orders'] });
+    setSelected(null);
+  };
+
+  const columns: GridColDef<WorkOrder>[] = [
+    { field: 'workOrderNumber', headerName: 'Work Order #', width: 150 },
+    { field: 'title', headerName: 'Title', flex: 1, minWidth: 200 },
+    { field: 'source', headerName: 'Source', width: 110 },
+    { field: 'linkedWorkRequestNumber', headerName: 'Linked WR', width: 150 },
+    {
+      field: 'progressPercent',
+      headerName: 'Progress',
+      width: 140,
+      renderCell: (p) => (
+        <Box sx={{ width: '100%', display: 'flex', alignItems: 'center', gap: 1 }}>
+          <LinearProgress variant="determinate" value={Number(p.value ?? 0)} sx={{ flex: 1, height: 6, borderRadius: 3 }} />
+          <Typography variant="caption">{p.value ?? 0}%</Typography>
+        </Box>
+      ),
+    },
+    {
+      field: 'totalCost',
+      headerName: 'Total Cost',
+      width: 120,
+      valueFormatter: (v) => `$${Number(v ?? 0).toFixed(2)}`,
+    },
+    {
+      field: 'status',
+      headerName: 'Status',
+      width: 150,
+      renderCell: (p) => <Chip size="small" label={p.value} color="primary" variant="outlined" />,
+    },
+  ];
+
+  return (
+    <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2.5 }}>
+      <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+        <Box>
+          <Typography variant="h5" fontWeight={700}>
+            Work Orders
+          </Typography>
+          <Typography variant="body2" color="text.secondary">
+            Manage execution, labor, materials, expenses, verification, and closure.
+          </Typography>
+        </Box>
+        <Box sx={{ display: 'flex', gap: 1 }}>
+          {canConfigFields && (
+            <Button variant="outlined" startIcon={<Tune />} onClick={() => navigate('/admin/dynamic-fields')}>
+              Configure Fields &amp; Statuses
+            </Button>
+          )}
+          {canCreate && (
+            <Button
+              variant="contained"
+              startIcon={<Add />}
+              onClick={() => {
+                setDirectForm((f) => ({ ...f, categoryId: f.categoryId || categories[0]?.id || '' }));
+                setCreateOpen(true);
+              }}
+            >
+              Direct Work Order
+            </Button>
+          )}
+        </Box>
+      </Box>
+
+      <Card>
+        <DataGrid
+          rows={orders}
+          columns={columns}
+          loading={isLoading}
+          autoHeight
+          pageSizeOptions={[25, 50]}
+          onRowClick={(p) => navigate(`/work-orders/${p.row.id}`)}
+          sx={{ cursor: 'pointer' }}
+        />
+      </Card>
+
+      <Dialog open={createOpen} onClose={() => setCreateOpen(false)} maxWidth="sm" fullWidth>
+        <DialogTitle>Create Direct Work Order</DialogTitle>
+        <DialogContent sx={{ display: 'flex', flexDirection: 'column', gap: 2, pt: '12px !important' }}>
+          <TextField
+            label="Title"
+            value={directForm.title}
+            onChange={(e) => setDirectForm({ ...directForm, title: e.target.value })}
+            required
+          />
+          <TextField
+            select
+            label="Category"
+            value={directForm.categoryId}
+            onChange={(e) => setDirectForm({ ...directForm, categoryId: e.target.value })}
+            required
+          >
+            {categories.map((c) => (
+              <MenuItem key={c.id} value={c.id}>
+                {c.name}
+              </MenuItem>
+            ))}
+          </TextField>
+          <TextField
+            label="Description"
+            value={directForm.description}
+            onChange={(e) => setDirectForm({ ...directForm, description: e.target.value })}
+            multiline
+            rows={3}
+            required
+          />
+          <TextField
+            label="Target Completion Date"
+            type="date"
+            InputLabelProps={{ shrink: true }}
+            value={directForm.targetCompletionDate}
+            onChange={(e) => setDirectForm({ ...directForm, targetCompletionDate: e.target.value })}
+          />
+          <TextField
+            label="Execution Instructions"
+            value={directForm.instructions}
+            onChange={(e) => setDirectForm({ ...directForm, instructions: e.target.value })}
+            multiline
+            rows={2}
+          />
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setCreateOpen(false)}>Cancel</Button>
+          <Button variant="contained" onClick={handleCreateDirect}>Create Work Order</Button>
+        </DialogActions>
+      </Dialog>
+
+      <Drawer anchor="right" open={Boolean(selected)} onClose={() => setSelected(null)}>
+        {selected && (
+          <Box sx={{ width: { xs: '100vw', sm: 460 }, p: 3, display: 'flex', flexDirection: 'column', gap: 2 }}>
+            <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <Typography variant="h6" fontWeight={700}>
+                {selected.workOrderNumber}
+              </Typography>
+              <Box sx={{ display: 'flex', gap: 1 }}>
+                <Button
+                  size="small"
+                  variant="outlined"
+                  startIcon={<QrCode2 />}
+                  onClick={async () => {
+                    if (!profile) return;
+                    const res = await regenerateReceiptForRecord({ type: 'workOrder', recordId: selected.id }, profile);
+                    setReceiptData(res);
+                  }}
+                >
+                  Receipt (QR)
+                </Button>
+                <Button size="small" startIcon={<Print />} onClick={() => window.print()}>
+                  Print
+                </Button>
+              </Box>
+            </Box>
+            <Typography variant="subtitle1" fontWeight={600}>{selected.title}</Typography>
+            <Typography variant="body2" color="text.secondary">{selected.description}</Typography>
+
+            <Divider />
+
+            <TextField
+              select
+              label="Status"
+              value={execState.status}
+              onChange={(e) => setExecState({ ...execState, status: e.target.value as WorkOrderStatus })}
+              size="small"
+            >
+              {(
+                [
+                  'Open',
+                  'Assigned',
+                  'Scheduled',
+                  'In Progress',
+                  'On Hold',
+                  'Pending Parts/Materials',
+                  'Pending Verification',
+                  'Completed',
+                  'Closed',
+                  'Reopened',
+                ] as WorkOrderStatus[]
+              ).map((s) => (
+                <MenuItem key={s} value={s}>{s}</MenuItem>
+              ))}
+            </TextField>
+
+            <Box>
+              <Typography variant="caption" color="text.secondary">
+                Completion Progress: {execState.progressPercent}%
+              </Typography>
+              <Slider
+                value={execState.progressPercent}
+                onChange={(_, v) => setExecState({ ...execState, progressPercent: v as number })}
+                step={5}
+                marks
+                min={0}
+                max={100}
+              />
+            </Box>
+
+            <Box sx={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 1.5 }}>
+              <TextField
+                label="Labor ($)"
+                type="number"
+                size="small"
+                value={execState.laborTotal}
+                onChange={(e) => setExecState({ ...execState, laborTotal: Number(e.target.value) })}
+              />
+              <TextField
+                label="Materials ($)"
+                type="number"
+                size="small"
+                value={execState.materialsTotal}
+                onChange={(e) => setExecState({ ...execState, materialsTotal: Number(e.target.value) })}
+              />
+              <TextField
+                label="Expenses ($)"
+                type="number"
+                size="small"
+                value={execState.expensesTotal}
+                onChange={(e) => setExecState({ ...execState, expensesTotal: Number(e.target.value) })}
+              />
+            </Box>
+
+            <TextField
+              label="Completion / Execution Notes"
+              value={execState.completionNotes}
+              onChange={(e) => setExecState({ ...execState, completionNotes: e.target.value })}
+              multiline
+              rows={3}
+            />
+
+            <Button variant="contained" startIcon={<Save />} onClick={handleUpdateExecution}>
+              Save Execution Update
+            </Button>
+
+            <Divider />
+
+            <Typography variant="subtitle2" fontWeight={700}>
+              Execution &amp; Activity Logs ({woLogs.length})
+            </Typography>
+            <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1, maxHeight: 240, overflowY: 'auto' }}>
+              {woLogs.map((log) => (
+                <Box key={log.id} sx={{ p: 1.25, borderRadius: 1.5, border: '1px solid', borderColor: 'divider' }}>
+                  <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <Typography variant="caption" fontWeight={700}>
+                      {log.action}
+                    </Typography>
+                    <Typography variant="caption" color="text.secondary">
+                      {log.timestamp?.toDate ? log.timestamp.toDate().toLocaleString() : 'Just now'}
+                    </Typography>
+                  </Box>
+                  <Typography variant="caption" color="text.secondary" display="block">
+                    By {log.actorName}
+                  </Typography>
+                  {log.notes && (
+                    <Typography variant="caption" display="block" sx={{ mt: 0.5 }}>
+                      {log.notes}
+                    </Typography>
+                  )}
+                </Box>
+              ))}
+              {woLogs.length === 0 && (
+                <Typography variant="caption" color="text.secondary">
+                  No execution logs recorded yet.
+                </Typography>
+              )}
+            </Box>
+          </Box>
+        )}
+      </Drawer>
+
+      <HalfA4ReceiptDialog receipt={receiptData} onClose={() => setReceiptData(null)} />
+    </Box>
+  );
+};

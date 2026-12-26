@@ -1,0 +1,330 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function userDoc() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function isActiveUser() {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && userDoc().data.status == 'Active';
+    }
+
+    function roleDoc() {
+      return get(/databases/$(database)/documents/roles/$(userDoc().data.roleId));
+    }
+
+    function hasPerm(permKey) {
+      return isActiveUser()
+        && exists(/databases/$(database)/documents/roles/$(userDoc().data.roleId))
+        && roleDoc().data.isActive == true
+        && roleDoc().data.isArchived == false
+        && permKey in roleDoc().data.permissions;
+    }
+
+    function isSuperAdmin() {
+      return isActiveUser() && userDoc().data.roleId == 'super_admin';
+    }
+
+    function isInitialBootstrap() {
+      return isSignedIn() && !exists(/databases/$(database)/documents/roles/super_admin);
+    }
+
+    // Public branding & theme (non-sensitive) for login page & app shell
+    match /systemSettings/businessProfile {
+      allow read: if true;
+      allow write: if hasPerm('system_settings.business_info.Manage') || isSuperAdmin();
+    }
+
+    match /systemSettings/appearance {
+      allow read: if true;
+      allow write: if isSuperAdmin();
+    }
+
+    match /systemSettings/{docId} {
+      allow read: if isActiveUser();
+      allow write: if isActiveUser();
+    }
+
+    // Usernames: allow single-doc get for username login, disallow list to prevent enumeration
+    match /usernames/{username} {
+      allow get: if true;
+      allow list: if false;
+      allow create: if hasPerm('user_management.users.Create') || isInitialBootstrap();
+      allow update, delete: if hasPerm('user_management.users.Manage');
+    }
+
+    // Users
+    match /users/{uid} {
+      allow read: if isActiveUser() || (isSignedIn() && request.auth.uid == uid);
+      allow create: if hasPerm('user_management.users.Create') || (isInitialBootstrap() && request.auth.uid == uid);
+      allow update: if hasPerm('user_management.users.Edit')
+        || (isSignedIn() && request.auth.uid == uid && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lastLoginAt', 'status', 'updatedAt']));
+      allow delete: if false;
+    }
+
+    // Invitations
+    match /invitations/{invId} {
+      allow read: if hasPerm('user_management.invitations.View');
+      allow write: if hasPerm('user_management.invitations.Manage');
+    }
+
+    // Roles & Permissions
+    match /roles/{roleId} {
+      allow get: if isSignedIn() || roleId == 'super_admin';
+      allow list: if isSignedIn();
+      allow create: if isInitialBootstrap() || (hasPerm('role_management.roles.Manage') && roleId != 'super_admin');
+      allow update, delete: if hasPerm('role_management.roles.Manage') && roleId != 'super_admin';
+    }
+
+    // Departments & Teams
+    match /departments/{deptId} {
+      allow read: if isActiveUser();
+      allow write: if hasPerm('department_management.departments.Manage') || isInitialBootstrap();
+    }
+
+    match /teams/{teamId} {
+      allow read: if isActiveUser();
+      allow write: if hasPerm('team_management.teams.Manage');
+    }
+
+    // Append-only Audit Logs
+    match /auditLogs/{logId} {
+      allow read: if hasPerm('audit_logs.logs.View');
+      allow create: if isSignedIn();
+      allow update, delete: if false;
+    }
+
+    // Work Requests & Categories
+    match /workRequestCategories/{catId} {
+      allow read: if isActiveUser();
+      allow write: if hasPerm('work_requests.categories.Manage') || isInitialBootstrap();
+    }
+
+    match /workRequests/{reqId} {
+      allow read: if hasPerm('work_requests.requests.View')
+        || (isActiveUser() && resource.data.createdBy == request.auth.uid);
+      allow create: if hasPerm('work_requests.requests.Create');
+      allow update: if hasPerm('work_requests.requests.Edit')
+        || hasPerm('work_requests.requests.Approve')
+        || hasPerm('work_requests.requests.Reject');
+      allow delete: if false;
+    }
+
+    match /workRequestHistory/{histId} {
+      allow read: if hasPerm('work_requests.requests.View');
+      allow create: if isActiveUser();
+      allow update, delete: if false;
+    }
+
+    // Work Orders
+    match /workOrders/{woId} {
+      allow read: if hasPerm('work_orders.orders.View')
+        || (isActiveUser() && request.auth.uid in resource.data.technicianUids);
+      allow create: if hasPerm('work_orders.orders.Create');
+      allow update: if hasPerm('work_orders.orders.Edit');
+      allow delete: if false;
+    }
+
+    match /workOrderHistory/{histId} {
+      allow read: if hasPerm('work_orders.orders.View');
+      allow create: if isActiveUser();
+      allow update, delete: if false;
+    }
+
+    // Service Counter & Public Tracking (get only, no list enumeration)
+    match /serviceCounterTransactions/{txId} {
+      allow read: if hasPerm('service_counter.counter.View');
+      allow create: if hasPerm('service_counter.counter.Create');
+      allow update: if hasPerm('service_counter.counter.Edit');
+      allow delete: if false;
+    }
+
+    match /publicTrackingTokens/{tokenHash} {
+      allow get: if true;
+      allow list: if false;
+      allow create, update: if isActiveUser();
+      allow delete: if false;
+    }
+
+    // Payments & Gateways
+    match /paymentTransactions/{txId} {
+      allow read: if hasPerm('payments.transactions.View');
+      allow create: if hasPerm('service_counter.counter.Create') || hasPerm('payments.transactions.Manage');
+      allow update: if hasPerm('payments.transactions.Manage');
+      allow delete: if false;
+    }
+
+    match /paymentGatewayConfigurations/{gwId} {
+      allow read: if hasPerm('payments.gateways.View');
+      allow write: if hasPerm('payments.gateways.Manage');
+    }
+
+    match /paymentGatewayLogs/{logId} {
+      allow read: if hasPerm('payments.gateways.View');
+      allow create: if hasPerm('payments.gateways.Manage');
+      allow update, delete: if false;
+    }
+
+    match /paymentRefunds/{refId} {
+      allow read: if hasPerm('payments.transactions.View');
+      allow create: if hasPerm('payments.transactions.Manage');
+      allow update, delete: if false;
+    }
+
+    // Approvals
+    match /approvalRules/{ruleId} {
+      allow read: if hasPerm('workflow_management.approval_rules.View');
+      allow write: if hasPerm('workflow_management.approval_rules.Manage');
+    }
+
+    match /approvalWorkflows/{wfId} {
+      allow read: if hasPerm('workflow_management.approval_rules.View');
+      allow write: if hasPerm('workflow_management.approval_rules.Manage');
+    }
+
+    match /approvalInstances/{instId} {
+      allow read, create, update: if isActiveUser();
+      allow delete: if false;
+    }
+
+    // Assets
+    match /assets/{assetId} {
+      allow read: if isActiveUser();
+      allow write: if hasPerm('asset_management.assets.Manage') || hasPerm('asset_management.assets.Create');
+    }
+
+    match /assetCategories/{catId} {
+      allow read: if isActiveUser();
+      allow write: if hasPerm('asset_management.assets.Manage');
+    }
+
+    match /assetLocations/{locId} {
+      allow read: if isActiveUser();
+      allow write: if hasPerm('asset_management.assets.Manage');
+    }
+
+    match /assetHistory/{histId} {
+      allow read: if hasPerm('asset_management.assets.View');
+      allow create: if isActiveUser();
+      allow update, delete: if false;
+    }
+
+    // Dynamic Fields Platform
+    match /dynamicFieldDefinitions/{fieldId} {
+      allow read: if isActiveUser();
+      allow write: if hasPerm('workflow_management.dynamic_fields.Manage') && isSuperAdmin();
+    }
+
+    match /dynamicFieldVersions/{verId} {
+      allow read: if isActiveUser();
+      allow create: if isSuperAdmin();
+      allow update, delete: if false;
+    }
+
+    match /dynamicFieldGroups/{groupId} {
+      allow read: if isActiveUser();
+      allow write: if hasPerm('workflow_management.dynamic_fields.Manage') && isSuperAdmin();
+    }
+
+    match /dynamicFormVersions/{formId} {
+      allow read: if isActiveUser();
+      allow write: if hasPerm('workflow_management.dynamic_fields.Manage');
+    }
+
+    match /referenceFieldRelationships/{relId} {
+      allow read: if isActiveUser();
+      allow write: if hasPerm('workflow_management.dynamic_fields.Manage') && isSuperAdmin();
+    }
+
+    match /calculatedFieldDefinitions/{calcId} {
+      allow read: if isActiveUser();
+      allow write: if hasPerm('workflow_management.dynamic_fields.Manage') && isSuperAdmin();
+    }
+
+    // Communications (Internal only, participant-verified)
+    match /conversations/{convId} {
+      allow read: if isActiveUser() && (
+        request.auth.uid in resource.data.participantUids
+        || resource.data.visibility == 'organization'
+      );
+      allow create: if isActiveUser() && hasPerm('communications.messages.Create');
+      allow update: if isActiveUser() && (
+        request.auth.uid in resource.data.adminUids
+        || request.auth.uid == resource.data.ownerUid
+        || request.auth.uid in resource.data.participantUids
+      );
+
+      match /messages/{msgId} {
+        allow read: if isActiveUser() && (
+          request.auth.uid in get(/databases/$(database)/documents/conversations/$(convId)).data.participantUids
+          || get(/databases/$(database)/documents/conversations/$(convId)).data.visibility == 'organization'
+        );
+        allow create: if isActiveUser()
+          && request.resource.data.senderUid == request.auth.uid
+          && (
+            request.auth.uid in get(/databases/$(database)/documents/conversations/$(convId)).data.participantUids
+            || get(/databases/$(database)/documents/conversations/$(convId)).data.visibility == 'organization'
+          );
+        allow update: if isActiveUser() && resource.data.senderUid == request.auth.uid;
+        allow delete: if isActiveUser() && hasPerm('communications.retention.Manage');
+      }
+    }
+
+    match /userPresence/{uid} {
+      allow read: if isActiveUser();
+      allow write: if isActiveUser() && request.auth.uid == uid;
+    }
+
+    match /inAppNotifications/{notifId} {
+      allow read, update, delete: if isActiveUser() && resource.data.recipientUid == request.auth.uid;
+      allow create: if isActiveUser();
+    }
+
+    // Communication Retention & Legal Holds
+    match /communicationRetentionPolicies/{policyId} {
+      allow read: if hasPerm('communications.retention.View');
+      allow write: if hasPerm('communications.retention.Manage') && isSuperAdmin();
+    }
+
+    match /communicationLegalHolds/{holdId} {
+      allow read: if hasPerm('communications.retention.View');
+      allow write: if hasPerm('communications.retention.Manage') && isSuperAdmin();
+    }
+
+    match /communicationRetentionExecutions/{execId} {
+      allow read: if hasPerm('communications.retention.View');
+      allow create: if hasPerm('communications.retention.Manage');
+      allow update, delete: if false;
+    }
+
+    match /communicationArchives/{archId} {
+      allow read: if hasPerm('communications.retention.View');
+      allow create: if hasPerm('communications.retention.Manage');
+      allow update, delete: if false;
+    }
+
+    match /communicationStorageMetrics/{metricId} {
+      allow read: if hasPerm('communications.retention.View');
+      allow write: if hasPerm('communications.retention.Manage');
+    }
+
+    // Notification Templates & Logs
+    match /notificationTemplates/{tplId} {
+      allow read: if hasPerm('system_settings.notifications.View');
+      allow write: if hasPerm('system_settings.notifications.Manage');
+    }
+
+    match /notificationLogs/{logId} {
+      allow read: if hasPerm('system_settings.notifications.View');
+      allow create: if hasPerm('system_settings.notifications.Manage');
+      allow update, delete: if false;
+    }
+  }
+}

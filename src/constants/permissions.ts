@@ -1,0 +1,175 @@
+import { DataScope, PermissionAction } from '@/types/auth';
+
+export interface ModulePermissionDefinition {
+  module: string;
+  label: string;
+  features: {
+    feature: string;
+    label: string;
+    actions: PermissionAction[];
+  }[];
+}
+
+export const PERMISSION_CATALOG: ModulePermissionDefinition[] = [
+  {
+    module: 'dashboard',
+    label: 'Dashboard',
+    features: [
+      { feature: 'overview', label: 'Dashboard Overview', actions: ['View', 'Export'] },
+      { feature: 'analytics', label: 'Operational Analytics', actions: ['View', 'Export'] },
+    ],
+  },
+  {
+    module: 'user_management',
+    label: 'User Management',
+    features: [
+      {
+        feature: 'users',
+        label: 'Users & Profiles',
+        actions: ['View', 'Create', 'Edit', 'Delete', 'Manage', 'Export'],
+      },
+      { feature: 'invitations', label: 'User Invitations', actions: ['View', 'Create', 'Manage'] },
+    ],
+  },
+  {
+    module: 'role_management',
+    label: 'Role Management',
+    features: [
+      { feature: 'roles', label: 'Roles', actions: ['View', 'Create', 'Edit', 'Delete', 'Manage'] },
+    ],
+  },
+  {
+    module: 'permission_management',
+    label: 'Permission Management',
+    features: [
+      { feature: 'matrix', label: 'Permission Matrix', actions: ['View', 'Edit', 'Manage'] },
+    ],
+  },
+  {
+    module: 'department_management',
+    label: 'Department Management',
+    features: [
+      { feature: 'departments', label: 'Departments', actions: ['View', 'Create', 'Edit', 'Delete', 'Manage'] },
+    ],
+  },
+  {
+    module: 'team_management',
+    label: 'Team Management',
+    features: [
+      { feature: 'teams', label: 'Teams', actions: ['View', 'Create', 'Edit', 'Delete', 'Manage'] },
+    ],
+  },
+  {
+    module: 'work_requests',
+    label: 'Work Requests',
+    features: [
+      {
+        feature: 'requests',
+        label: 'Work Requests',
+        actions: ['View', 'Create', 'Edit', 'Delete', 'Approve', 'Reject', 'Assign', 'Export', 'Print'],
+      },
+      { feature: 'categories', label: 'Categories & Types', actions: ['View', 'Create', 'Edit', 'Manage'] },
+    ],
+  },
+  {
+    module: 'work_orders',
+    label: 'Work Orders',
+    features: [
+      {
+        feature: 'orders',
+        label: 'Work Orders',
+        actions: ['View', 'Create', 'Edit', 'Delete', 'Assign', 'Approve', 'Reject', 'Export', 'Print', 'Manage'],
+      },
+    ],
+  },
+  {
+    module: 'workflow_management',
+    label: 'Workflow Management',
+    features: [
+      { feature: 'approval_rules', label: 'Approval Rules & Workflows', actions: ['View', 'Create', 'Edit', 'Delete', 'Manage'] },
+      { feature: 'dynamic_fields', label: 'Dynamic Fields & Forms', actions: ['View', 'Create', 'Edit', 'Delete', 'Manage'] },
+    ],
+  },
+  {
+    module: 'asset_management',
+    label: 'Asset Management',
+    features: [
+      { feature: 'assets', label: 'Assets & Maintenance', actions: ['View', 'Create', 'Edit', 'Delete', 'Assign', 'Export', 'Manage'] },
+    ],
+  },
+  {
+    module: 'service_counter',
+    label: 'Service Counter',
+    features: [
+      {
+        feature: 'counter',
+        label: 'Counter Operations',
+        actions: ['View', 'Create', 'Edit', 'Delete', 'Print', 'Manage'],
+      },
+    ],
+  },
+  {
+    module: 'payments',
+    label: 'Payments',
+    features: [
+      { feature: 'transactions', label: 'Payment Transactions', actions: ['View', 'Create', 'Manage', 'Export', 'Print'] },
+      { feature: 'gateways', label: 'Payment Gateways', actions: ['View', 'Edit', 'Manage'] },
+    ],
+  },
+  {
+    module: 'communications',
+    label: 'Communications',
+    features: [
+      { feature: 'messages', label: 'Direct & Group Messages', actions: ['View', 'Create', 'Edit', 'Delete'] },
+      { feature: 'channels', label: 'Channels & Announcements', actions: ['View', 'Create', 'Edit', 'Manage'] },
+      { feature: 'retention', label: 'Retention & Legal Holds', actions: ['View', 'Create', 'Edit', 'Manage'] },
+    ],
+  },
+  {
+    module: 'reports',
+    label: 'Reports & Analytics',
+    features: [
+      { feature: 'operational', label: 'Operational Reports', actions: ['View', 'Export', 'Print'] },
+    ],
+  },
+  {
+    module: 'system_settings',
+    label: 'System Settings',
+    features: [
+      { feature: 'business_info', label: 'Business Information', actions: ['View', 'Edit', 'Manage'] },
+      { feature: 'appearance', label: 'Appearance & Themes', actions: ['View', 'Edit', 'Manage'] },
+      { feature: 'notifications', label: 'Notification Settings', actions: ['View', 'Edit', 'Manage'] },
+      { feature: 'monitoring', label: 'System Monitoring', actions: ['View', 'Manage'] },
+    ],
+  },
+  {
+    module: 'audit_logs',
+    label: 'Audit Logs',
+    features: [
+      { feature: 'logs', label: 'Audit Trail', actions: ['View', 'Export'] },
+    ],
+  },
+];
+
+export const DATA_SCOPES: DataScope[] = [
+  'All Records',
+  'Department',
+  'Team',
+  'Assigned Only',
+  'Created By Me',
+];
+
+export const buildFullAdminPermissions = (): Record<string, DataScope> => {
+  const perms: Record<string, DataScope> = {};
+  for (const mod of PERMISSION_CATALOG) {
+    for (const feat of mod.features) {
+      for (const action of feat.actions) {
+        perms[`${mod.module}.${feat.feature}.${action}`] = 'All Records';
+      }
+    }
+  }
+  return perms;
+};
+
+export const buildPermissionKey = (module: string, feature: string, action: PermissionAction): string =>
+  `${module}.${feature}.${action}`;
