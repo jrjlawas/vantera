@@ -76,6 +76,21 @@ describe('VANTERA RBAC Store', () => {
     expect(useAuthStore.getState().hasPermission('approval_management', 'approvals', 'Approve')).toBe(true);
     expect(useAuthStore.getState().hasPermission('approval_management', 'approvals', 'Reject')).toBe(true);
     expect(useAuthStore.getState().hasPermission('dashboard', 'customize_widgets', 'Manage')).toBe(true);
+    expect(useAuthStore.getState().hasPermission('system_settings', 'operational_reset', 'Manage')).toBe(true);
     expect(useAuthStore.getState().getDataScope('approval_management', 'approvals', 'View')).toBe('All Records');
+  });
+
+  it('denies operational_reset to non-super-admin roles unless explicitly granted', () => {
+    useAuthStore.getState().setProfile(activeProfile);
+    useAuthStore.getState().setRole({
+      ...managerRole,
+      id: 'admin',
+      name: 'Administrator',
+      isSystemProtected: false,
+      permissions: {
+        'system_settings.business_info.Manage': 'All Records',
+      },
+    });
+    expect(useAuthStore.getState().hasPermission('system_settings', 'operational_reset', 'Manage')).toBe(false);
   });
 });

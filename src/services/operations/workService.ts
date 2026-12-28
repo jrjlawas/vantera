@@ -29,6 +29,7 @@ export async function submitWorkRequest(
     description: string;
     categoryId: string;
     priority: PriorityLevel;
+    dueDate?: string;
     estimatedCost?: number;
     dynamicData: Record<string, unknown>;
     serviceItems?: {
@@ -37,10 +38,14 @@ export async function submitWorkRequest(
       title: string;
       description: string;
       estimatedCost?: number;
+      quantity?: number;
+      assetId?: string;
+      assetNameSnapshot?: string;
       dynamicData: Record<string, unknown>;
     }[];
     location?: { building?: string; floor?: string; room?: string; notes?: string };
     assetId?: string;
+    assetNameSnapshot?: string;
   },
   actor: UserProfile,
 ) {
@@ -62,6 +67,9 @@ export async function submitWorkRequest(
         title: item.title.trim(),
         description: item.description.trim(),
         estimatedCost: Number(item.estimatedCost ?? 0),
+        quantity: Math.max(1, Number(item.quantity ?? 1)),
+        ...(item.assetId ? { assetId: item.assetId } : {}),
+        ...(item.assetNameSnapshot ? { assetNameSnapshot: item.assetNameSnapshot } : {}),
         dynamicData: item.dynamicData ?? {},
       });
     }
@@ -79,8 +87,14 @@ export async function submitWorkRequest(
 
   const totalEstCost =
     resolvedItems.length > 1
-      ? resolvedItems.reduce((sum, it) => sum + Number(it.estimatedCost ?? 0), 0)
-      : Number(input.estimatedCost ?? resolvedItems[0]?.estimatedCost ?? 0);
+      ? resolvedItems.reduce(
+          (sum, it) => sum + Number(it.estimatedCost ?? 0) * Math.max(1, Number(it.quantity ?? 1)),
+          0,
+        )
+      : Number(
+          input.estimatedCost ??
+            Number(resolvedItems[0]?.estimatedCost ?? 0) * Math.max(1, Number(resolvedItems[0]?.quantity ?? 1)),
+        );
 
   const requestNumber = await generateSequenceNumber('workRequest', 'WR', true);
   const rawToken = generateRandomToken(24);
@@ -106,8 +120,10 @@ export async function submitWorkRequest(
     departmentId: actor.departmentId ?? '',
     teamId: actor.teamId ?? '',
     assignedDepartmentId: catData.defaultDepartmentId ?? '',
-    assetId: input.assetId ?? '',
+    assetId: resolvedItems[0]?.assetId ?? input.assetId ?? '',
+    assetNameSnapshot: resolvedItems[0]?.assetNameSnapshot ?? input.assetNameSnapshot ?? '',
     location: input.location ?? {},
+    dueDate: input.dueDate ?? '',
     estimatedCost: totalEstCost,
     dynamicData: resolvedItems[0].dynamicData ?? input.dynamicData,
     serviceItems: resolvedItems,
@@ -130,9 +146,11 @@ export async function submitWorkRequest(
     title: resolvedItems[0].title || input.title.trim(),
     submissionDate: nowIso,
     currentStatus: 'Submitted',
+    paymentStatus: 'Unpaid',
+    approvalStatus: 'Pending',
     workOrderNumber: null,
     workOrderStatus: null,
-    estimatedCompletion: null,
+    estimatedCompletion: input.dueDate || null,
     serviceItems: resolvedItems.map((it) => ({
       id: it.id,
       title: it.title,
@@ -166,6 +184,11 @@ export async function submitWorkRequest(
     targetRecordId: reqRef.id,
     targetDisplayName: requestNumber,
     description: `Created Work Request ${requestNumber}: ${input.title}`,
+  });
+
+  // Automatically evaluate Work Category approval policy
+  await evaluateApprovalForWorkRequest(reqRef.id, actor).catch((err) => {
+    console.error('Approval evaluation failed for Work Request:', reqRef.id, err);
   });
 
   return { id: reqRef.id, requestNumber, publicTrackingToken: rawToken };
@@ -245,40 +268,270 @@ export async function evaluateApprovalForWorkRequest(workRequestId: string, acto
   const wr = wrSnap.data()!;
 
   const rulesSnap = await getDocs(query(collection(db, 'approvalRules'), where('isActive', '==', true)));
-  let matchedRule: Record<string, unknown> | null = null;
+  const activeRules: Record<string, unknown>[] = rulesSnap.docs.map((d) => ({
+    id: d.id,
+    ...(d.data() as Record<string, unknown>),
+  }));
 
-  for (const d of rulesSnap.docs) {
-    const rule = d.data();
-    const conditions = (rule.conditions ?? []) as { field: string; operator: string; value: unknown }[];
-    if (conditions.length === 0) continue;
-    const check = (c: { field: string; operator: string; value: unknown }) => {
-      const actual = wr[c.field];
-      if (c.operator === 'EQUALS') return actual === c.value;
-      if (c.operator === 'NOT_EQUALS') return actual !== c.value;
-      if (c.operator === 'GREATER_THAN') return Number(actual) > Number(c.value);
-      if (c.operator === 'LESS_THAN') return Number(actual) < Number(c.value);
-      return false;
-    };
-    const passed = rule.logicOperator === 'OR' ? conditions.some(check) : conditions.every(check);
-    if (passed) {
-      matchedRule = { id: d.id, ...rule };
-      break;
+  const findRuleForCategory = (catId?: string) => {
+    if (!catId) return null;
+    return (
+      activeRules.find((rule) => {
+        const ruleCatIds = (rule.categoryIds ?? []) as string[];
+        return ruleCatIds.includes(catId);
+      }) ?? null
+    );
+  };
+
+  const items = (wr.serviceItems ?? []) as ServiceRequestItem[];
+  const nowIso = new Date().toISOString();
+
+  // Evaluate per-item policies when serviceItems exist
+  if (items.length > 0) {
+    const autoItems: { item: ServiceRequestItem; rule: Record<string, unknown> }[] = [];
+    const manualGroups = new Map<
+      string,
+      { rule: Record<string, unknown> | null; items: ServiceRequestItem[] }
+    >();
+
+    for (const it of items) {
+      const rule = findRuleForCategory(it.categoryId || (wr.categoryId as string));
+      if (rule && rule.method === 'SYSTEM') {
+        autoItems.push({ item: it, rule });
+      } else {
+        const groupKey = rule ? String(rule.id) : '__default_manual__';
+        if (!manualGroups.has(groupKey)) {
+          manualGroups.set(groupKey, { rule, items: [] });
+        }
+        manualGroups.get(groupKey)!.items.push(it);
+      }
     }
+
+    const autoIdSet = new Set(autoItems.map((x) => x.item.id));
+    const updatedItems: ServiceRequestItem[] = items.map((it) =>
+      autoIdSet.has(it.id)
+        ? { ...it, approvalStatus: 'Approved', approvalTag: 'System Auto-Approval' }
+        : { ...it, approvalStatus: 'Pending' },
+    );
+
+    const hasAuto = autoItems.length > 0;
+    const hasManual = manualGroups.size > 0;
+
+    let firstInstId: string | null = null;
+
+    if (hasAuto) {
+      const sysInstRef = doc(collection(db, 'approvalInstances'));
+      firstInstId = sysInstRef.id;
+      await setDoc(sysInstRef, {
+        id: sysInstRef.id,
+        workRequestId,
+        requestNumber: wr.requestNumber,
+        requestTitle: wr.title,
+        matchedRuleId: autoItems[0].rule.id,
+        ruleVersion: autoItems[0].rule.version ?? 1,
+        method: 'SYSTEM',
+        approvalTag: 'System Auto-Approval',
+        serviceItemIds: autoItems.map((x) => x.item.id),
+        status: 'Approved',
+        actions: [
+          {
+            actorUid: 'system',
+            actorName: 'System Auto-Approval',
+            decision: 'Approve',
+            comment: `System Auto-Approval (${autoItems.length} item(s))`,
+            timestamp: nowIso,
+          },
+        ],
+        resolvedAt: serverTimestamp(),
+        createdAt: serverTimestamp(),
+      });
+    }
+
+    for (const [, group] of manualGroups.entries()) {
+      const instRef = doc(collection(db, 'approvalInstances'));
+      if (!firstInstId) firstInstId = instRef.id;
+      const matchedRule = group.rule;
+      const approverUids: string[] = [];
+      const method = (matchedRule?.method as string) ?? 'SEQUENTIAL';
+
+      if (Array.isArray(matchedRule?.approverUids) && matchedRule.approverUids.length > 0) {
+        approverUids.push(...(matchedRule.approverUids as string[]));
+      } else if (method === 'HIERARCHY' && wr.requesterUid) {
+        const reqUserSnap = await getDoc(doc(db, 'users', wr.requesterUid));
+        const mgrUid = reqUserSnap.data()?.reportsToUid as string | undefined;
+        if (mgrUid && mgrUid !== wr.requesterUid) {
+          approverUids.push(mgrUid);
+        }
+      }
+
+      await setDoc(instRef, {
+        id: instRef.id,
+        workRequestId,
+        requestNumber: wr.requestNumber,
+        requestTitle:
+          group.items.length < items.length
+            ? `${wr.title} (${group.items.map((g) => g.title).join(', ')})`
+            : wr.title,
+        matchedRuleId: matchedRule?.id ?? null,
+        ruleVersion: matchedRule?.version ?? 1,
+        method,
+        serviceItemIds: group.items.map((g) => g.id),
+        approverUids,
+        currentStepIndex: 0,
+        approvedByUids: [],
+        autoCreateWorkOrder: matchedRule?.autoCreateWorkOrder ?? true,
+        status: 'Pending',
+        actions: [],
+        createdAt: serverTimestamp(),
+      });
+
+      const initialNotifyUids =
+        method === 'SEQUENTIAL' && approverUids.length > 0 ? [approverUids[0]] : approverUids;
+      for (const targetUid of initialNotifyUids) {
+        await setDoc(doc(collection(db, 'inAppNotifications')), {
+          recipientUid: targetUid,
+          type: 'approval',
+          title: `Approval Assigned: ${wr.requestNumber}`,
+          body: `${wr.title} requires your approval (Step 1 of ${Math.max(1, approverUids.length)}).`,
+          targetPath: `/work-requests/${workRequestId}`,
+          relatedId: instRef.id,
+          isRead: false,
+          createdAt: serverTimestamp(),
+        });
+      }
+    }
+
+    if (hasAuto && hasManual) {
+      await updateDoc(wrRef, {
+        status: 'Partially Approved',
+        approvalStatus: 'Partially Approved',
+        approvalTag: 'Partially Auto-Approved',
+        approvalInstanceId: firstInstId,
+        serviceItems: updatedItems,
+        updatedAt: serverTimestamp(),
+      });
+      await setDoc(doc(collection(db, 'workRequestHistory')), {
+        workRequestId: wr.id,
+        revisionNumber: wr.revisionNumber ?? 1,
+        action: 'Partially Approved',
+        actorUid: actor.uid,
+        actorName: 'System Approval Engine',
+        publicNote: `${autoItems.length} item(s) System Auto-Approved; ${items.length - autoItems.length} item(s) pending approver action.`,
+        timestamp: serverTimestamp(),
+      });
+      await recordAuditLog({
+        actorUid: actor.uid,
+        actorName: 'System Approval Engine',
+        action: 'PARTIAL_AUTO_APPROVE',
+        module: 'Approvals',
+        feature: 'Rules',
+        targetRecordId: workRequestId,
+        targetDisplayName: wr.requestNumber,
+        description: `Partially approved ${wr.requestNumber} (${autoItems.length} auto-approved, ${items.length - autoItems.length} pending manual approval)`,
+      });
+
+      for (const { item: it } of autoItems) {
+        if (!it.linkedWorkOrderId) {
+          await createWorkOrder(
+            {
+              source: 'Converted',
+              linkedWorkRequestId: wr.id,
+              serviceItemId: it.id,
+              title: it.title,
+              description: it.description,
+              categoryId: it.categoryId,
+              assetId: it.assetId,
+              assetNameSnapshot: it.assetNameSnapshot,
+              quantity: it.quantity,
+              targetCompletionDate: (wr.dueDate as string | undefined) || undefined,
+              priority: wr.priority,
+              dynamicData: it.dynamicData ?? {},
+            },
+            actor,
+          );
+        }
+      }
+      return { outcome: 'PARTIALLY_APPROVED' };
+    }
+
+    if (hasAuto && !hasManual) {
+      await updateDoc(wrRef, {
+        status: 'Approved',
+        approvalStatus: 'Approved',
+        approvalTag: 'System Auto-Approval',
+        approvalInstanceId: firstInstId,
+        serviceItems: updatedItems,
+        updatedAt: serverTimestamp(),
+      });
+      await setDoc(doc(collection(db, 'workRequestHistory')), {
+        workRequestId: wr.id,
+        revisionNumber: wr.revisionNumber ?? 1,
+        action: 'System Auto-Approval',
+        actorUid: actor.uid,
+        actorName: 'System Auto-Approval',
+        publicNote: `Automatically approved and tagged as System Auto-Approval`,
+        timestamp: serverTimestamp(),
+      });
+      await recordAuditLog({
+        actorUid: actor.uid,
+        actorName: 'System Auto-Approval',
+        action: 'AUTO_APPROVE',
+        module: 'Approvals',
+        feature: 'Rules',
+        targetRecordId: workRequestId,
+        targetDisplayName: wr.requestNumber,
+        description: `System Auto-Approval on ${wr.requestNumber}`,
+      });
+      for (const { item: it } of autoItems) {
+        if (!it.linkedWorkOrderId) {
+          await createWorkOrder(
+            {
+              source: 'Converted',
+              linkedWorkRequestId: wr.id,
+              serviceItemId: it.id,
+              title: it.title,
+              description: it.description,
+              categoryId: it.categoryId,
+              assetId: it.assetId,
+              assetNameSnapshot: it.assetNameSnapshot,
+              quantity: it.quantity,
+              targetCompletionDate: (wr.dueDate as string | undefined) || undefined,
+              priority: wr.priority,
+              dynamicData: it.dynamicData ?? {},
+            },
+            actor,
+          );
+        }
+      }
+      return { outcome: 'AUTO_APPROVED' };
+    }
+
+    // All items require manual/sequential approval
+    await updateDoc(wrRef, {
+      status: 'Pending Approval',
+      approvalStatus: 'Pending',
+      approvalInstanceId: firstInstId,
+      serviceItems: updatedItems,
+      updatedAt: serverTimestamp(),
+    });
+    return { outcome: 'PENDING_APPROVAL' };
   }
 
+  // Fallback for single-item requests without serviceItems array
+  const matchedRule = findRuleForCategory(wr.categoryId as string | undefined);
   const instRef = doc(collection(db, 'approvalInstances'));
   if (!matchedRule || matchedRule.method !== 'SYSTEM') {
     const approverUids: string[] = [];
-    const method = (matchedRule?.method as string) ?? 'HIERARCHY';
+    const method = (matchedRule?.method as string) ?? 'SEQUENTIAL';
 
-    if (method === 'HIERARCHY' && wr.requesterUid) {
+    if (Array.isArray(matchedRule?.approverUids) && matchedRule.approverUids.length > 0) {
+      approverUids.push(...(matchedRule.approverUids as string[]));
+    } else if (method === 'HIERARCHY' && wr.requesterUid) {
       const reqUserSnap = await getDoc(doc(db, 'users', wr.requesterUid));
       const mgrUid = reqUserSnap.data()?.reportsToUid as string | undefined;
       if (mgrUid && mgrUid !== wr.requesterUid) {
         approverUids.push(mgrUid);
       }
-    } else if (Array.isArray(matchedRule?.approverUids)) {
-      approverUids.push(...(matchedRule.approverUids as string[]));
     }
 
     await setDoc(instRef, {
@@ -290,6 +543,9 @@ export async function evaluateApprovalForWorkRequest(workRequestId: string, acto
       ruleVersion: matchedRule?.version ?? 1,
       method,
       approverUids,
+      currentStepIndex: 0,
+      approvedByUids: [],
+      autoCreateWorkOrder: matchedRule?.autoCreateWorkOrder ?? true,
       status: 'Pending',
       actions: [],
       createdAt: serverTimestamp(),
@@ -301,13 +557,13 @@ export async function evaluateApprovalForWorkRequest(workRequestId: string, acto
       updatedAt: serverTimestamp(),
     });
 
-    // Notify assigned approvers
-    for (const targetUid of approverUids) {
+    const initialNotifyUids = method === 'SEQUENTIAL' && approverUids.length > 0 ? [approverUids[0]] : approverUids;
+    for (const targetUid of initialNotifyUids) {
       await setDoc(doc(collection(db, 'inAppNotifications')), {
         recipientUid: targetUid,
         type: 'approval',
         title: `Approval Assigned: ${wr.requestNumber}`,
-        body: `${wr.title} requires your approval.`,
+        body: `${wr.title} requires your approval (Step 1 of ${Math.max(1, approverUids.length)}).`,
         targetPath: `/work-requests/${workRequestId}`,
         relatedId: instRef.id,
         isRead: false,
@@ -321,66 +577,68 @@ export async function evaluateApprovalForWorkRequest(workRequestId: string, acto
   await setDoc(instRef, {
     id: instRef.id,
     workRequestId,
+    requestNumber: wr.requestNumber,
+    requestTitle: wr.title,
     matchedRuleId: matchedRule.id,
     ruleVersion: matchedRule.version ?? 1,
     method: 'SYSTEM',
+    approvalTag: 'System Auto-Approval',
     status: 'Approved',
+    actions: [
+      {
+        actorUid: 'system',
+        actorName: 'System Auto-Approval',
+        decision: 'Approve',
+        comment: `System Auto-Approval (${String(matchedRule.name ?? 'Category Policy')})`,
+        timestamp: nowIso,
+      },
+    ],
     resolvedAt: serverTimestamp(),
     createdAt: serverTimestamp(),
   });
   await updateDoc(wrRef, {
     status: 'Approved',
     approvalStatus: 'Approved',
+    approvalTag: 'System Auto-Approval',
     approvalInstanceId: instRef.id,
     updatedAt: serverTimestamp(),
   });
+  await setDoc(doc(collection(db, 'workRequestHistory')), {
+    workRequestId: wr.id,
+    revisionNumber: wr.revisionNumber ?? 1,
+    action: 'System Auto-Approval',
+    actorUid: actor.uid,
+    actorName: 'System Auto-Approval',
+    publicNote: `Automatically approved and tagged as System Auto-Approval (${String(matchedRule.name ?? '')})`,
+    timestamp: serverTimestamp(),
+  });
   await recordAuditLog({
     actorUid: actor.uid,
-    actorName: 'System Approval Rule',
+    actorName: 'System Auto-Approval',
     action: 'AUTO_APPROVE',
     module: 'Approvals',
     feature: 'Rules',
     targetRecordId: workRequestId,
     targetDisplayName: wr.requestNumber,
-    description: `Auto-approved ${wr.requestNumber} via rule ${matchedRule.name}`,
+    description: `System Auto-Approval on ${wr.requestNumber} via policy ${matchedRule.name}`,
   });
 
-  // Trigger AutomaticAfterApproval Work Order policy if configured on category
-  if (wr.categoryId) {
-    const catSnap = await getDoc(doc(db, 'workRequestCategories', wr.categoryId));
-    if (catSnap.exists() && catSnap.data()?.workOrderPolicy === 'AutomaticAfterApproval') {
-      const items = (wr.serviceItems ?? []) as ServiceRequestItem[];
-      if (items.length > 0) {
-        for (const it of items.filter((x) => !x.linkedWorkOrderId)) {
-          await createWorkOrder(
-            {
-              source: 'Converted',
-              linkedWorkRequestId: wr.id,
-              serviceItemId: it.id,
-              title: it.title,
-              description: it.description,
-              categoryId: it.categoryId,
-              priority: wr.priority,
-              dynamicData: it.dynamicData ?? {},
-            },
-            actor,
-          );
-        }
-      } else if (!wr.linkedWorkOrderId) {
-        await createWorkOrder(
-          {
-            source: 'Converted',
-            linkedWorkRequestId: wr.id,
-            title: wr.title,
-            description: wr.description,
-            categoryId: wr.categoryId,
-            priority: wr.priority,
-            dynamicData: wr.dynamicData ?? {},
-          },
-          actor,
-        );
-      }
-    }
+  if (!wr.linkedWorkOrderId) {
+    await createWorkOrder(
+      {
+        source: 'Converted',
+        linkedWorkRequestId: wr.id,
+        title: wr.title,
+        description: wr.description,
+        categoryId: wr.categoryId,
+        assetId: wr.assetId,
+        assetNameSnapshot: wr.assetNameSnapshot,
+        targetCompletionDate: (wr.dueDate as string | undefined) || undefined,
+        priority: wr.priority,
+        dynamicData: wr.dynamicData ?? {},
+      },
+      actor,
+    );
   }
 
   return { outcome: 'AUTO_APPROVED' };
@@ -401,6 +659,180 @@ export async function submitApprovalDecision(
   const wr = wrSnap.data()!;
   if (wr.requesterUid === actor.uid && actor.roleId !== 'super_admin') {
     throw new Error('Self-approval is prohibited.');
+  }
+
+  const approverUids = (inst.approverUids ?? []) as string[];
+  const currentStepIndex = Number(inst.currentStepIndex ?? 0);
+  const isSequential = (inst.method === 'SEQUENTIAL' || inst.method === 'FIXED_WORKFLOW') && approverUids.length > 0;
+
+  if (input.decision === 'Approve' && isSequential) {
+    const expectedUid = approverUids[currentStepIndex];
+    if (expectedUid && expectedUid !== actor.uid && actor.roleId !== 'super_admin') {
+      throw new Error(`Sequential approval requires Step ${currentStepIndex + 1} approver first.`);
+    }
+
+    const nextStepIndex = currentStepIndex + 1;
+    const updatedActions = [
+      ...(inst.actions ?? []),
+      {
+        actorUid: actor.uid,
+        actorName: `${actor.firstName} ${actor.lastName}`,
+        decision: `Approve (Step ${currentStepIndex + 1}/${approverUids.length})`,
+        comment: input.comment ?? '',
+        timestamp: new Date().toISOString(),
+      },
+    ];
+    const updatedApprovedBy = [...((inst.approvedByUids ?? []) as string[]), actor.uid];
+
+    if (nextStepIndex < approverUids.length) {
+      await updateDoc(instRef, {
+        currentStepIndex: nextStepIndex,
+        approvedByUids: updatedApprovedBy,
+        actions: updatedActions,
+      });
+
+      await updateDoc(wrRef, {
+        status: wr.status === 'Partially Approved' ? 'Partially Approved' : 'Pending Approval',
+        approvalStatus: wr.approvalStatus === 'Partially Approved' ? 'Partially Approved' : 'Pending',
+        updatedAt: serverTimestamp(),
+      });
+
+      await setDoc(doc(collection(db, 'workRequestHistory')), {
+        workRequestId: wr.id,
+        revisionNumber: wr.revisionNumber ?? 1,
+        action: `Approval Step ${currentStepIndex + 1}/${approverUids.length} Completed`,
+        actorUid: actor.uid,
+        actorName: `${actor.firstName} ${actor.lastName}`,
+        publicNote: input.comment ?? `Forwarded to sequential approver Step ${nextStepIndex + 1}`,
+        timestamp: serverTimestamp(),
+      });
+
+      // Notify next sequential approver
+      const nextApproverUid = approverUids[nextStepIndex];
+      await setDoc(doc(collection(db, 'inAppNotifications')), {
+        recipientUid: nextApproverUid,
+        type: 'approval',
+        title: `Approval Assigned: ${wr.requestNumber}`,
+        body: `${wr.title} requires your approval (Step ${nextStepIndex + 1} of ${approverUids.length}).`,
+        targetPath: `/work-requests/${wr.id}`,
+        relatedId: instRef.id,
+        isRead: false,
+        createdAt: serverTimestamp(),
+      });
+
+      await recordAuditLog({
+        actorUid: actor.uid,
+        actorName: `${actor.firstName} ${actor.lastName}`,
+        action: 'APPROVE_STEP',
+        module: 'Approvals',
+        feature: 'Decisions',
+        targetRecordId: wr.id,
+        targetDisplayName: wr.requestNumber,
+        description: `Approved Step ${currentStepIndex + 1}/${approverUids.length} on ${wr.requestNumber}`,
+      });
+      return;
+    }
+
+    // Final sequential approver completed all steps for this instance
+    await updateDoc(instRef, {
+      status: 'Approved',
+      approvedByUids: updatedApprovedBy,
+      resolvedBy: actor.uid,
+      resolvedAt: serverTimestamp(),
+      actions: updatedActions,
+    });
+
+    const targetItemIds = new Set<string>((inst.serviceItemIds ?? []) as string[]);
+    const items = (wr.serviceItems ?? []) as ServiceRequestItem[];
+    const updatedItems = items.map((it) =>
+      targetItemIds.size === 0 || targetItemIds.has(it.id)
+        ? { ...it, approvalStatus: 'Approved' as const }
+        : it,
+    );
+
+    const siblingInstSnap = await getDocs(
+      query(collection(db, 'approvalInstances'), where('workRequestId', '==', wr.id), limit(25)),
+    );
+    const hasOtherPendingInst = siblingInstSnap.docs.some(
+      (d) => d.id !== instRef.id && d.data().status === 'Pending',
+    );
+    const allItemsApproved =
+      !hasOtherPendingInst &&
+      (updatedItems.length === 0 || updatedItems.every((it) => it.approvalStatus === 'Approved'));
+
+    await updateDoc(wrRef, {
+      status: allItemsApproved ? 'Approved' : 'Partially Approved',
+      approvalStatus: allItemsApproved ? 'Approved' : 'Partially Approved',
+      ...(updatedItems.length > 0 ? { serviceItems: updatedItems } : {}),
+      updatedAt: serverTimestamp(),
+    });
+    await setDoc(doc(collection(db, 'workRequestHistory')), {
+      workRequestId: wr.id,
+      revisionNumber: wr.revisionNumber ?? 1,
+      action: allItemsApproved ? 'Approved' : 'Partially Approved',
+      actorUid: actor.uid,
+      actorName: `${actor.firstName} ${actor.lastName}`,
+      publicNote:
+        input.comment ||
+        (allItemsApproved
+          ? 'All sequential approvers and items approved.'
+          : 'Approval completed for this item group; other items still pending approval.'),
+      timestamp: serverTimestamp(),
+    });
+    await recordAuditLog({
+      actorUid: actor.uid,
+      actorName: `${actor.firstName} ${actor.lastName}`,
+      action: allItemsApproved ? 'APPROVE' : 'PARTIAL_APPROVE',
+      module: 'Approvals',
+      feature: 'Decisions',
+      targetRecordId: wr.id,
+      targetDisplayName: wr.requestNumber,
+      description: `${allItemsApproved ? 'Final' : 'Partial'} sequential approval completed on ${wr.requestNumber}`,
+    });
+
+    if (inst.autoCreateWorkOrder !== false) {
+      const itemsToConvert = updatedItems.filter(
+        (x) => !x.linkedWorkOrderId && (targetItemIds.size === 0 || targetItemIds.has(x.id)),
+      );
+      if (itemsToConvert.length > 0) {
+        for (const it of itemsToConvert) {
+          await createWorkOrder(
+            {
+              source: 'Converted',
+              linkedWorkRequestId: wr.id,
+              serviceItemId: it.id,
+              title: it.title,
+              description: it.description,
+              categoryId: it.categoryId,
+              assetId: it.assetId,
+              assetNameSnapshot: it.assetNameSnapshot,
+              quantity: it.quantity,
+              targetCompletionDate: (wr.dueDate as string | undefined) || undefined,
+              priority: wr.priority,
+              dynamicData: it.dynamicData ?? {},
+            },
+            actor,
+          );
+        }
+      } else if (items.length === 0 && !wr.linkedWorkOrderId) {
+        await createWorkOrder(
+          {
+            source: 'Converted',
+            linkedWorkRequestId: wr.id,
+            title: wr.title,
+            description: wr.description,
+            categoryId: wr.categoryId,
+            assetId: wr.assetId,
+            assetNameSnapshot: wr.assetNameSnapshot,
+            targetCompletionDate: (wr.dueDate as string | undefined) || undefined,
+            priority: wr.priority,
+            dynamicData: wr.dynamicData ?? {},
+          },
+          actor,
+        );
+      }
+    }
+    return;
   }
 
   const newStatus =
@@ -467,6 +899,9 @@ export async function submitApprovalDecision(
               title: it.title,
               description: it.description,
               categoryId: it.categoryId,
+              assetId: it.assetId,
+              assetNameSnapshot: it.assetNameSnapshot,
+              quantity: it.quantity,
               priority: wr.priority,
               dynamicData: it.dynamicData ?? {},
             },
@@ -555,6 +990,9 @@ export async function createWorkOrder(
     title: string;
     description: string;
     categoryId: string;
+    assetId?: string;
+    assetNameSnapshot?: string;
+    quantity?: number;
     priority: PriorityLevel;
     targetCompletionDate?: string;
     instructions?: string;
@@ -572,8 +1010,8 @@ export async function createWorkOrder(
     const wrSnap = await getDoc(doc(db, 'workRequests', input.linkedWorkRequestId));
     if (!wrSnap.exists()) throw new Error('Linked Work Request not found.');
     const wr = wrSnap.data()!;
-    if (wr.status !== 'Approved' && wr.status !== 'Converted to Work Order') {
-      throw new Error('Only Approved Work Requests can be converted.');
+    if (wr.status !== 'Approved' && wr.status !== 'Partially Approved' && wr.status !== 'Converted to Work Order') {
+      throw new Error('Only Approved or Partially Approved Work Requests can be converted.');
     }
     existingItems = (wr.serviceItems ?? []) as ServiceRequestItem[];
     existingLinkedWos = (wr.linkedWorkOrders ?? []) as typeof existingLinkedWos;
@@ -588,6 +1026,9 @@ export async function createWorkOrder(
     }
     linkedWorkRequestNumber = wr.requestNumber;
     tokenHash = wr.publicTrackingTokenHash ?? '';
+    if (!input.targetCompletionDate && wr.dueDate) {
+      input.targetCompletionDate = wr.dueDate as string;
+    }
   }
 
   const catSnap = await getDoc(doc(db, 'workRequestCategories', input.categoryId));
@@ -603,6 +1044,9 @@ export async function createWorkOrder(
     description: input.description,
     categoryId: input.categoryId,
     categoryName,
+    ...(input.assetId ? { assetId: input.assetId } : {}),
+    ...(input.assetNameSnapshot ? { assetNameSnapshot: input.assetNameSnapshot } : {}),
+    quantity: Math.max(1, Number(input.quantity ?? 1)),
     priority: input.priority,
     status: 'Open',
     source: input.source,
@@ -636,8 +1080,11 @@ export async function createWorkOrder(
       ...existingLinkedWos,
       { workOrderId: woRef.id, workOrderNumber, serviceItemId: input.serviceItemId ?? '', title: input.title },
     ];
+    const hasUnapprovedItems = existingItems.some(
+      (it) => it.approvalStatus && it.approvalStatus !== 'Approved',
+    );
     batch.update(doc(db, 'workRequests', input.linkedWorkRequestId), {
-      status: 'Converted to Work Order',
+      status: hasUnapprovedItems ? 'Partially Approved' : 'Converted to Work Order',
       linkedWorkOrderId: updatedLinkedWos[0].workOrderId,
       linkedWorkOrderNumber: updatedLinkedWos[0].workOrderNumber,
       linkedWorkOrders: updatedLinkedWos,
@@ -647,23 +1094,40 @@ export async function createWorkOrder(
   }
 
   if (tokenHash) {
-    const updatedItemsForPub = existingItems.map((it) => {
-      const isThisItem = it.id === input.serviceItemId;
-      const woNum = isThisItem ? workOrderNumber : it.linkedWorkOrderNumber;
-      return {
-        id: it.id,
-        title: it.title,
-        categoryName: it.categoryName,
-        status: woNum ? 'Converted to Work Order' : 'Approved',
-        workOrderNumber: woNum ?? null,
-      };
-    });
-    batch.update(doc(db, 'publicTrackingTokens', tokenHash), {
-      currentStatus: 'Converted to Work Order',
-      workOrderNumber,
-      workOrderStatus: 'Open',
-      ...(updatedItemsForPub.length > 0 ? { serviceItems: updatedItemsForPub } : {}),
-    });
+    const pubRef = doc(db, 'publicTrackingTokens', tokenHash);
+    const pubSnap = await getDoc(pubRef);
+    if (pubSnap.exists()) {
+      const pubData = pubSnap.data() ?? {};
+      const prevPubItems = (pubData.serviceItems ?? []) as Record<string, unknown>[];
+      const prevById = new Map(prevPubItems.map((p) => [String(p.id ?? ''), p]));
+      const updatedItemsForPub = existingItems.map((it) => {
+        const isThisItem = it.id === input.serviceItemId;
+        const woNum = isThisItem ? workOrderNumber : it.linkedWorkOrderNumber;
+        const woId = isThisItem ? woRef.id : it.linkedWorkOrderId;
+        const prev = prevById.get(it.id) ?? {};
+        return {
+          ...prev,
+          id: it.id,
+          title: it.title,
+          categoryName: it.categoryName,
+          status: woNum ? 'Open' : String(prev.status ?? 'Approved'),
+          statusCategory: woNum ? 'Pending' : String(prev.statusCategory ?? 'Pending'),
+          approvalStatus: it.approvalStatus ?? String(prev.approvalStatus ?? 'Approved'),
+          workOrderId: woId ?? null,
+          workOrderNumber: woNum ?? null,
+        };
+      });
+      const hasUnapprovedItems = existingItems.some(
+        (it) => it.approvalStatus && it.approvalStatus !== 'Approved',
+      );
+      batch.update(pubRef, {
+        currentStatus: hasUnapprovedItems ? 'Partially Approved' : 'Converted to Work Order',
+        approvalStatus: hasUnapprovedItems ? 'Partially Approved' : 'Approved',
+        workOrderNumber,
+        workOrderStatus: 'Open',
+        ...(updatedItemsForPub.length > 0 ? { serviceItems: updatedItemsForPub } : {}),
+      });
+    }
   }
 
   batch.set(doc(collection(db, 'workOrderHistory')), {
@@ -747,6 +1211,7 @@ export async function createServiceCounterTransaction(
     companyName?: string;
     contactNumber: string;
     emailAddress?: string;
+    pickupDate?: string;
     categoryId: string;
     title: string;
     description: string;
@@ -758,6 +1223,8 @@ export async function createServiceCounterTransaction(
       description: string;
       serviceFee?: number;
       quantity?: number;
+      assetId?: string;
+      assetNameSnapshot?: string;
       dynamicData: Record<string, unknown>;
     }[];
     serviceFee: number;
@@ -809,6 +1276,9 @@ export async function createServiceCounterTransaction(
         title: item.title.trim(),
         description: item.description.trim(),
         serviceFee: Number(item.serviceFee ?? 0),
+        quantity: Number(item.quantity ?? 1),
+        ...(item.assetId ? { assetId: item.assetId } : {}),
+        ...(item.assetNameSnapshot ? { assetNameSnapshot: item.assetNameSnapshot } : {}),
         dynamicData: item.dynamicData ?? {},
       });
     }
@@ -854,7 +1324,7 @@ export async function createServiceCounterTransaction(
   batch.set(wrRef, {
     id: wrRef.id,
     requestNumber,
-    title: resolvedItems[0].title || input.title,
+    title: input.title.trim() || resolvedItems[0].title,
     description: resolvedItems[0].description || input.description,
     categoryId: resolvedItems[0].categoryId || input.categoryId,
     categoryName: resolvedItems[0].categoryName || categoryName,
@@ -863,6 +1333,9 @@ export async function createServiceCounterTransaction(
     source: 'Service Counter',
     requesterName: input.customerName,
     requesterEmail: input.emailAddress ?? '',
+    dueDate: input.pickupDate ?? '',
+    assetId: resolvedItems[0]?.assetId ?? '',
+    assetNameSnapshot: resolvedItems[0]?.assetNameSnapshot ?? '',
     dynamicData: resolvedItems[0].dynamicData ?? input.dynamicData,
     serviceItems: resolvedItems,
     linkedWorkOrders: [],
@@ -885,6 +1358,7 @@ export async function createServiceCounterTransaction(
     companyName: input.companyName ?? '',
     contactNumber: input.contactNumber,
     emailAddress: input.emailAddress ?? '',
+    pickupDate: input.pickupDate ?? '',
     categoryId: input.categoryId,
     categoryName,
     serviceFee: input.serviceFee,
@@ -925,12 +1399,14 @@ export async function createServiceCounterTransaction(
     requestNumber,
     maskedCustomerName: maskName(input.customerName),
     serviceRequested: categoryName,
-    title: resolvedItems[0].title || input.title,
+    title: input.title.trim() || resolvedItems[0].title,
     submissionDate: nowIso,
     currentStatus: 'Submitted',
+    paymentStatus,
+    approvalStatus: 'Pending',
     workOrderNumber: null,
     workOrderStatus: null,
-    estimatedCompletion: null,
+    estimatedCompletion: input.pickupDate || null,
     serviceItems: resolvedItems.map((it) => ({
       id: it.id,
       title: it.title,
@@ -955,6 +1431,11 @@ export async function createServiceCounterTransaction(
     targetRecordId: txRef.id,
     targetDisplayName: transactionNumber,
     description: `Service Counter transaction ${transactionNumber} linked to ${requestNumber}`,
+  });
+
+  // Automatically evaluate Work Category approval policy (System Auto-Approval or Sequential)
+  await evaluateApprovalForWorkRequest(wrRef.id, actor).catch((err) => {
+    console.error('Approval evaluation failed for Service Counter Work Request:', wrRef.id, err);
   });
 
   return {
@@ -1085,6 +1566,23 @@ export async function regenerateReceiptForRecord(
   const tokenHash = await sha256Hex(rawToken);
   const nowIso = new Date().toISOString();
 
+  const woFormSnap = await getDoc(doc(db, 'dynamicFormVersions', 'work_orders_default'));
+  const configuredStatuses = woFormSnap.exists()
+    ? ((woFormSnap.data()?.workOrderStatuses ?? []) as { label: string; category: string }[])
+    : [];
+  const resolveStatusCategory = (status: string): string => {
+    const norm = status.trim().toLowerCase();
+    const matched = configuredStatuses.find((s) => s.label.trim().toLowerCase() === norm);
+    if (matched?.category) return matched.category;
+    if (norm === 'completed' || norm === 'verified') return 'Completed';
+    if (norm === 'closed') return 'Closed';
+    if (norm === 'cancelled' || norm === 'canceled' || norm === 'rejected') return 'Cancelled';
+    if (norm === 'in progress' || norm === 'on hold' || norm === 'pending verification' || norm === 'reopened') {
+      return 'In Progress';
+    }
+    return 'Pending';
+  };
+
   if (input.type === 'workRequest') {
     const wrRef = doc(db, 'workRequests', input.recordId);
     const wrSnap = await getDoc(wrRef);
@@ -1097,25 +1595,79 @@ export async function regenerateReceiptForRecord(
       if (txSnap.exists()) txData = txSnap.data();
     }
 
-    const siblingWoSnap = await getDocs(
-      query(collection(db, 'workOrders'), where('linkedWorkRequestId', '==', wr.id), limit(50)),
-    );
+    const [siblingWoSnap, wrHistSnap] = await Promise.all([
+      getDocs(query(collection(db, 'workOrders'), where('linkedWorkRequestId', '==', wr.id), limit(50))),
+      getDocs(query(collection(db, 'workRequestHistory'), where('workRequestId', '==', wr.id), limit(50))),
+    ]);
     const siblingWos: Record<string, unknown>[] = siblingWoSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Record<string, unknown>) }));
     const woById = new Map(siblingWos.map((w) => [String(w.id), w]));
     const woByNum = new Map(siblingWos.map((w) => [String(w.workOrderNumber ?? ''), w]));
+
+    const toIsoSafe = (ts: unknown): string | null => {
+      if (ts && typeof ts === 'object' && 'toDate' in ts && typeof (ts as { toDate: () => Date }).toDate === 'function') {
+        return (ts as { toDate: () => Date }).toDate().toISOString();
+      }
+      return typeof ts === 'string' ? ts : null;
+    };
+
+    const wrLogs = wrHistSnap.docs
+      .map((d) => d.data())
+      .map((h) => ({
+        action: String(h.action ?? 'Update'),
+        actorName: String(h.actorName ?? 'System'),
+        ...(h.publicNote ? { note: String(h.publicNote) } : {}),
+        timestamp: toIsoSafe(h.timestamp),
+      }))
+      .sort((a, b) => (b.timestamp ? new Date(b.timestamp).getTime() : 0) - (a.timestamp ? new Date(a.timestamp).getTime() : 0));
+
+    const woLogsMap = new Map<string, { action: string; actorName: string; note?: string; timestamp: string | null }[]>();
+    await Promise.all(
+      siblingWos.map(async (w) => {
+        const wId = String(w.id);
+        const hSnap = await getDocs(query(collection(db, 'workOrderHistory'), where('workOrderId', '==', wId), limit(50)));
+        const logs = hSnap.docs
+          .map((d) => d.data())
+          .map((h) => ({
+            action: String(h.action ?? 'Update'),
+            actorName: String(h.actorName ?? 'System'),
+            ...(h.notes ? { note: String(h.notes) } : {}),
+            timestamp: toIsoSafe(h.timestamp),
+          }))
+          .sort((a, b) => (b.timestamp ? new Date(b.timestamp).getTime() : 0) - (a.timestamp ? new Date(a.timestamp).getTime() : 0));
+        woLogsMap.set(wId, logs);
+      }),
+    );
 
     const wrItems = ((wr.serviceItems ?? []) as ServiceRequestItem[]).map((it) => {
       const matchedWo =
         (it.linkedWorkOrderId ? woById.get(it.linkedWorkOrderId) : undefined) ??
         (it.linkedWorkOrderNumber ? woByNum.get(it.linkedWorkOrderNumber) : undefined);
+      const itemStatus = matchedWo
+        ? String(matchedWo.status ?? wr.status)
+        : it.linkedWorkOrderId
+          ? 'Converted to Work Order'
+          : wr.status;
+      const woId = (matchedWo?.id as string | undefined) ?? it.linkedWorkOrderId ?? null;
+      const assetSnap = (matchedWo?.assetNameSnapshot as string | undefined) || it.assetNameSnapshot || null;
+      const targetDate = (matchedWo?.targetCompletionDate as string | undefined) || (wr.dueDate as string | undefined) || null;
+      const woNum = (matchedWo?.workOrderNumber as string | undefined) || it.linkedWorkOrderNumber || null;
       return {
         id: it.id,
         title: it.title,
-        categoryName: it.categoryName,
-        status: matchedWo ? String(matchedWo.status ?? wr.status) : it.linkedWorkOrderId ? 'Converted to Work Order' : wr.status,
-        workOrderId: (matchedWo?.id as string | undefined) ?? it.linkedWorkOrderId ?? undefined,
-        workOrderNumber: (matchedWo?.workOrderNumber as string | undefined) || it.linkedWorkOrderNumber || undefined,
+        description: it.description || '',
+        categoryName: it.categoryName ?? '',
+        quantity: Number(it.quantity ?? 1),
+        ...(assetSnap ? { assetNameSnapshot: assetSnap } : {}),
+        ...(targetDate ? { targetCompletionDate: targetDate } : {}),
+        status: itemStatus,
+        statusCategory: resolveStatusCategory(itemStatus),
+        approvalStatus: it.approvalStatus ?? (wr.approvalStatus as string) ?? 'Pending',
+        approvalTag: it.approvalTag ?? null,
+        progressPercent: matchedWo ? Number(matchedWo.progressPercent ?? 0) : 0,
+        ...(woId ? { workOrderId: woId } : {}),
+        ...(woNum ? { workOrderNumber: woNum } : {}),
         fee: Number(it.serviceFee ?? it.estimatedCost ?? 0),
+        logs: woId ? (woLogsMap.get(woId) ?? wrLogs) : wrLogs,
       };
     });
 
@@ -1133,10 +1685,18 @@ export async function regenerateReceiptForRecord(
         : [
             {
               id: wr.id,
-              title: wr.title,
-              categoryName: wr.categoryName,
-              status: wr.status,
-              workOrderNumber: wr.linkedWorkOrderNumber || undefined,
+              title: wr.title ?? '',
+              description: wr.description ?? '',
+              categoryName: wr.categoryName ?? '',
+              quantity: 1,
+              ...(wr.assetNameSnapshot ? { assetNameSnapshot: wr.assetNameSnapshot } : {}),
+              ...(wr.dueDate ? { targetCompletionDate: wr.dueDate } : {}),
+              status: wr.status ?? 'Submitted',
+              statusCategory: resolveStatusCategory(String(wr.status ?? 'Submitted')),
+              approvalStatus: wr.approvalStatus ?? 'Pending',
+              approvalTag: wr.approvalTag ?? null,
+              ...(wr.linkedWorkOrderNumber ? { workOrderNumber: wr.linkedWorkOrderNumber } : {}),
+              logs: wrLogs,
             },
           ];
 
@@ -1148,6 +1708,9 @@ export async function regenerateReceiptForRecord(
       title: wr.title ?? '',
       submissionDate: nowIso,
       currentStatus: wr.status,
+      paymentStatus: wr.paymentStatus ?? 'Unpaid',
+      approvalStatus: wr.approvalStatus ?? 'Pending',
+      approvalTag: wr.approvalTag ?? null,
       workOrderNumber: wr.linkedWorkOrderNumber ?? null,
       workOrderStatus: null,
       estimatedCompletion: null,
@@ -1214,38 +1777,105 @@ export async function regenerateReceiptForRecord(
   const woById = new Map(siblingWos.map((w) => [String(w.id), w]));
   const woByNum = new Map(siblingWos.map((w) => [String(w.workOrderNumber ?? ''), w]));
 
+  const toIsoSafe = (ts: unknown): string | null => {
+    if (ts && typeof ts === 'object' && 'toDate' in ts && typeof (ts as { toDate: () => Date }).toDate === 'function') {
+      return (ts as { toDate: () => Date }).toDate().toISOString();
+    }
+    return typeof ts === 'string' ? ts : null;
+  };
+
+  let wrLogs: { action: string; actorName: string; note?: string; timestamp: string | null }[] = [];
+  if (wo.linkedWorkRequestId) {
+    const wrHistSnap = await getDocs(
+      query(collection(db, 'workRequestHistory'), where('workRequestId', '==', wo.linkedWorkRequestId), limit(50)),
+    );
+    wrLogs = wrHistSnap.docs
+      .map((d) => d.data())
+      .map((h) => ({
+        action: String(h.action ?? 'Update'),
+        actorName: String(h.actorName ?? 'System'),
+        ...(h.publicNote ? { note: String(h.publicNote) } : {}),
+        timestamp: toIsoSafe(h.timestamp),
+      }))
+      .sort((a, b) => (b.timestamp ? new Date(b.timestamp).getTime() : 0) - (a.timestamp ? new Date(a.timestamp).getTime() : 0));
+  }
+
+  const woLogsMap = new Map<string, { action: string; actorName: string; note?: string; timestamp: string | null }[]>();
+  await Promise.all(
+    siblingWos.map(async (w) => {
+      const wId = String(w.id);
+      const hSnap = await getDocs(query(collection(db, 'workOrderHistory'), where('workOrderId', '==', wId), limit(50)));
+      const logs = hSnap.docs
+        .map((d) => d.data())
+        .map((h) => ({
+          action: String(h.action ?? 'Update'),
+          actorName: String(h.actorName ?? 'System'),
+          ...(h.notes ? { note: String(h.notes) } : {}),
+          timestamp: toIsoSafe(h.timestamp),
+        }))
+        .sort((a, b) => (b.timestamp ? new Date(b.timestamp).getTime() : 0) - (a.timestamp ? new Date(a.timestamp).getTime() : 0));
+      woLogsMap.set(wId, logs);
+    }),
+  );
+
   const parentWrItems = ((parentWr?.serviceItems ?? []) as ServiceRequestItem[]).map((it) => {
     const matchedWo =
       (it.linkedWorkOrderId ? woById.get(it.linkedWorkOrderId) : undefined) ??
       (it.linkedWorkOrderNumber ? woByNum.get(it.linkedWorkOrderNumber) : undefined);
+    const itemStatus = matchedWo
+      ? String(matchedWo.status ?? 'Open')
+      : it.linkedWorkOrderId
+        ? 'Converted to Work Order'
+        : String(parentWr?.status ?? wo.status);
+    const woId = matchedWo ? String(matchedWo.id) : it.linkedWorkOrderId || null;
+    const assetSnap = (matchedWo?.assetNameSnapshot as string | undefined) || it.assetNameSnapshot || null;
+    const targetDate =
+      (matchedWo?.targetCompletionDate as string | undefined) || (parentWr?.dueDate as string | undefined) || null;
+    const woNum = matchedWo
+      ? String(matchedWo.workOrderNumber ?? '')
+      : it.linkedWorkOrderNumber || null;
     return {
       id: it.id,
       title: it.title,
-      categoryName: it.categoryName,
-      status: matchedWo
-        ? String(matchedWo.status ?? 'Open')
-        : it.linkedWorkOrderId
-          ? 'Converted to Work Order'
-          : String(parentWr?.status ?? wo.status),
-      workOrderId: matchedWo ? String(matchedWo.id) : it.linkedWorkOrderId || undefined,
-      workOrderNumber: matchedWo
-        ? String(matchedWo.workOrderNumber ?? '')
-        : it.linkedWorkOrderNumber || undefined,
+      description: it.description || '',
+      categoryName: it.categoryName ?? '',
+      quantity: Number(it.quantity ?? 1),
+      ...(assetSnap ? { assetNameSnapshot: assetSnap } : {}),
+      ...(targetDate ? { targetCompletionDate: targetDate } : {}),
+      status: itemStatus,
+      statusCategory: resolveStatusCategory(itemStatus),
+      approvalStatus: it.approvalStatus ?? (parentWr?.approvalStatus as string) ?? 'Approved',
+      approvalTag: it.approvalTag ?? null,
+      progressPercent: matchedWo ? Number(matchedWo.progressPercent ?? 0) : 0,
+      ...(woId ? { workOrderId: woId } : {}),
+      ...(woNum ? { workOrderNumber: woNum } : {}),
       fee: Number(it.serviceFee ?? it.estimatedCost ?? 0),
+      logs: woId ? (woLogsMap.get(woId) ?? wrLogs) : wrLogs,
     };
   });
 
   const woServiceItems =
     parentWrItems.length > 0
       ? parentWrItems
-      : siblingWos.map((w) => ({
-          id: String(w.id),
-          title: String(w.title ?? ''),
-          categoryName: String(w.categoryName ?? ''),
-          status: String(w.status ?? 'Open'),
-          workOrderId: String(w.id),
-          workOrderNumber: String(w.workOrderNumber ?? ''),
-        }));
+      : siblingWos.map((w) => {
+          const st = String(w.status ?? 'Open');
+          const wId = String(w.id);
+          return {
+            id: wId,
+            title: String(w.title ?? ''),
+            description: String(w.description ?? ''),
+            categoryName: String(w.categoryName ?? ''),
+            quantity: Number(w.quantity ?? 1),
+            ...(w.assetNameSnapshot ? { assetNameSnapshot: String(w.assetNameSnapshot) } : {}),
+            ...(w.targetCompletionDate ? { targetCompletionDate: String(w.targetCompletionDate) } : {}),
+            status: st,
+            statusCategory: resolveStatusCategory(st),
+            progressPercent: Number(w.progressPercent ?? 0),
+            workOrderId: wId,
+            workOrderNumber: String(w.workOrderNumber ?? ''),
+            logs: woLogsMap.get(wId) ?? wrLogs,
+          };
+        });
 
   const relatedWorkOrders = siblingWos.map((w) => ({
     id: String(w.id),
@@ -1263,6 +1893,9 @@ export async function regenerateReceiptForRecord(
     title: (parentWr?.title as string) || wo.title || '',
     submissionDate: nowIso,
     currentStatus: (parentWr?.status as string) || wo.status,
+    paymentStatus: (parentWr?.paymentStatus as string) || 'N/A',
+    approvalStatus: (parentWr?.approvalStatus as string) || 'Approved',
+    approvalTag: (parentWr?.approvalTag as string) || null,
     workOrderNumber: wo.workOrderNumber,
     workOrderStatus: wo.status,
     highlightedWorkOrderId: woSnap.id,
@@ -1299,4 +1932,77 @@ export async function regenerateReceiptForRecord(
     trackingUrl: `${window.location.origin}/track/${rawToken}`,
     serviceItems: woServiceItems,
   };
+}
+
+export async function resetOperationalData(
+  actor: UserProfile,
+  hasExplicitPermission = false,
+): Promise<{ totalDeleted: number; breakdown: Record<string, number> }> {
+  if (actor.roleId !== 'super_admin' && !hasExplicitPermission) {
+    throw new Error('Only Platform Super Administrator can reset operational data by default.');
+  }
+  const targetCollections = [
+    'workRequests',
+    'workRequestHistory',
+    'workOrders',
+    'workOrderHistory',
+    'approvalInstances',
+    'serviceCounterTransactions',
+    'paymentTransactions',
+    'publicTrackingTokens',
+  ];
+
+  const breakdown: Record<string, number> = {};
+  let totalDeleted = 0;
+
+  for (const colName of targetCollections) {
+    let deletedInCol = 0;
+    // Delete in controlled batches of up to 400 documents
+    while (true) {
+      const snap = await getDocs(query(collection(db, colName), limit(400)));
+      if (snap.empty) break;
+      const batch = writeBatch(db);
+      snap.docs.forEach((d) => batch.delete(d.ref));
+      await batch.commit();
+      deletedInCol += snap.size;
+      totalDeleted += snap.size;
+      if (snap.size < 400) break;
+    }
+    breakdown[colName] = deletedInCol;
+  }
+
+  // Reset sequence counter documents in systemSettings (seq_*)
+  const sysSnap = await getDocs(collection(db, 'systemSettings'));
+  const seqDocs = sysSnap.docs.filter((d) => d.id.startsWith('seq_'));
+  if (seqDocs.length > 0) {
+    const batch = writeBatch(db);
+    seqDocs.forEach((d) => batch.delete(d.ref));
+    await batch.commit();
+    breakdown['sequenceCounters'] = seqDocs.length;
+    totalDeleted += seqDocs.length;
+  }
+
+  // Clean up stale approval in-app notifications
+  const notifSnap = await getDocs(query(collection(db, 'inAppNotifications'), where('type', '==', 'approval'), limit(400)));
+  if (!notifSnap.empty) {
+    const batch = writeBatch(db);
+    notifSnap.docs.forEach((d) => batch.delete(d.ref));
+    await batch.commit();
+    breakdown['approvalNotifications'] = notifSnap.size;
+    totalDeleted += notifSnap.size;
+  }
+
+  await recordAuditLog({
+    actorUid: actor.uid,
+    actorName: `${actor.firstName} ${actor.lastName}`,
+    action: 'RESET_OPERATIONAL_DATA',
+    module: 'System Settings',
+    feature: 'Business Information',
+    targetRecordId: 'operational_reset',
+    targetDisplayName: 'Work Requests, Work Orders & Approvals',
+    description: `Cleaned up ${totalDeleted} operational record(s) across Work Requests, Work Orders, Approvals, and Transactions.`,
+    newValues: breakdown,
+  });
+
+  return { totalDeleted, breakdown };
 }

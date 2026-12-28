@@ -15,7 +15,7 @@ import {
   TextField,
   Typography,
 } from '@mui/material';
-import { ArrowBack, CheckCircle, Engineering, Print, QrCode2, Rule } from '@mui/icons-material';
+import { ArrowBack, CheckCircle, Engineering, OpenInNew, Print, QrCode2, Rule } from '@mui/icons-material';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { collection, doc, getDoc, getDocs, limit, query, where } from 'firebase/firestore';
 import { useNavigate, useParams } from 'react-router-dom';
@@ -24,10 +24,12 @@ import {
   createWorkOrder,
   evaluateApprovalForWorkRequest,
   regenerateReceiptForRecord,
+  submitApprovalDecision,
   transitionWorkRequestStatus,
 } from '@/services/operations/workService';
 import { HalfA4ReceiptDialog, ReceiptViewData } from '@/components/dialogs/HalfA4ReceiptDialog';
 import { LoadingOverlay } from '@/components/feedback/LoadingOverlay';
+import { UserProfile } from '@/types/auth';
 import { WorkRequest } from '@/types/work';
 import { useAuthStore } from '@/stores/authStore';
 
@@ -55,17 +57,41 @@ export const WorkRequestDetailPage: React.FC = () => {
     enabled: Boolean(id),
   });
 
-  const { data: approvalInst } = useQuery({
-    queryKey: ['work-request-approval', wr?.approvalInstanceId],
+  interface ApprovalInstSummary {
+    id: string;
+    method: string;
+    status: string;
+    ruleVersion: number;
+    approverUids?: string[];
+    currentStepIndex?: number;
+    serviceItemIds?: string[];
+  }
+
+  const { data: approvalInstances = [] } = useQuery({
+    queryKey: ['work-request-approval-instances', id],
     queryFn: async () => {
-      if (!wr?.approvalInstanceId) return null;
-      const snap = await getDoc(doc(db, 'approvalInstances', wr.approvalInstanceId));
-      return snap.exists()
-        ? (snap.data() as { id: string; method: string; status: string; ruleVersion: number })
-        : null;
+      if (!id) return [];
+      const snap = await getDocs(
+        query(collection(db, 'approvalInstances'), where('workRequestId', '==', id), limit(25)),
+      );
+      return snap.docs.map((d) => ({ id: d.id, ...d.data() }) as ApprovalInstSummary);
     },
-    enabled: Boolean(wr?.approvalInstanceId),
+    enabled: Boolean(id),
   });
+
+  const { data: allUsers = [] } = useQuery({
+    queryKey: ['work-request-approver-users'],
+    queryFn: async () => {
+      const snap = await getDocs(query(collection(db, 'users'), limit(200)));
+      return snap.docs.map((d) => ({ uid: d.id, ...d.data() }) as UserProfile);
+    },
+  });
+
+  const approvalInst =
+    approvalInstances.find((i) => i.id === wr?.approvalInstanceId) ??
+    approvalInstances.find((i) => i.status === 'Pending') ??
+    approvalInstances[0] ??
+    null;
 
   const { data: wrLogs = [] } = useQuery({
     queryKey: ['work-request-history', id],
@@ -116,9 +142,41 @@ export const WorkRequestDetailPage: React.FC = () => {
 
   const refreshAll = async () => {
     await queryClient.invalidateQueries({ queryKey: ['work-request-detail', id] });
+    await queryClient.invalidateQueries({ queryKey: ['work-request-approval-instances', id] });
     await queryClient.invalidateQueries({ queryKey: ['work-request-history', id] });
     await queryClient.invalidateQueries({ queryKey: ['work-request-audit', id] });
     await queryClient.invalidateQueries({ queryKey: ['work-requests'] });
+    await queryClient.invalidateQueries({ queryKey: ['approval-instances'] });
+    await queryClient.invalidateQueries({ queryKey: ['work-orders'] });
+  };
+
+  const pendingInstances = approvalInstances.filter((i) => i.status === 'Pending');
+  const myPendingInstance = pendingInstances.find((inst) => {
+    if (!profile?.uid) return false;
+    const approvers = inst.approverUids ?? [];
+    if (approvers.length === 0) return false;
+    if (inst.method === 'SEQUENTIAL' || inst.method === 'FIXED_WORKFLOW') {
+      return approvers[inst.currentStepIndex ?? 0] === profile.uid;
+    }
+    return approvers.includes(profile.uid);
+  });
+
+  const hasAssignedPendingInstances = pendingInstances.some((i) => (i.approverUids ?? []).length > 0);
+  const canViewEvaluationActions =
+    wr?.approvalTag !== 'System Auto-Approval' &&
+    !(approvalInstances.length > 0 && approvalInstances.every((i) => i.method === 'SYSTEM')) &&
+    (!hasAssignedPendingInstances || Boolean(myPendingInstance));
+
+  const handleInstanceDecision = async (decision: 'Approve' | 'Reject') => {
+    if (!wr || !profile || !myPendingInstance) return;
+    setActionError(null);
+    try {
+      await submitApprovalDecision({ instanceId: myPendingInstance.id, decision, comment: remarks }, profile);
+      setRemarks('');
+      await refreshAll();
+    } catch (err: unknown) {
+      setActionError(err instanceof Error ? err.message : 'Approval action failed.');
+    }
   };
 
   const handleTransition = async (newStatus: string) => {
@@ -235,7 +293,12 @@ export const WorkRequestDetailPage: React.FC = () => {
           <Typography variant="h5" fontWeight={700}>
             {wr.requestNumber}
           </Typography>
-          <Chip label={wr.status} color="primary" size="small" />
+          <Chip
+            label={wr.status}
+            color={wr.status === 'Partially Approved' ? 'warning' : wr.status === 'Approved' ? 'success' : 'primary'}
+            size="small"
+          />
+          {wr.approvalTag && <Chip label={wr.approvalTag} color="info" size="small" />}
           <Chip
             label={wr.priority}
             color={wr.priority === 'Critical' || wr.priority === 'High' ? 'error' : 'default'}
@@ -261,16 +324,45 @@ export const WorkRequestDetailPage: React.FC = () => {
             disabled={regeneratingReceipt}
             onClick={async () => {
               if (!profile) return;
+              setActionError(null);
               setRegeneratingReceipt(true);
               try {
                 const res = await regenerateReceiptForRecord({ type: 'workRequest', recordId: wr.id }, profile);
                 setReceiptData(res);
+              } catch (err: unknown) {
+                setActionError(err instanceof Error ? err.message : 'Failed to regenerate receipt.');
               } finally {
                 setRegeneratingReceipt(false);
               }
             }}
           >
             Regenerate Receipt (QR)
+          </Button>
+          <Button
+            variant="outlined"
+            startIcon={<OpenInNew />}
+            disabled={regeneratingReceipt}
+            onClick={async () => {
+              if (!profile) return;
+              setActionError(null);
+              setRegeneratingReceipt(true);
+              const newTab = window.open('', '_blank');
+              try {
+                const res = await regenerateReceiptForRecord({ type: 'workRequest', recordId: wr.id }, profile);
+                if (newTab) {
+                  newTab.location.href = res.trackingUrl;
+                } else {
+                  window.open(res.trackingUrl, '_blank', 'noopener,noreferrer');
+                }
+              } catch (err: unknown) {
+                if (newTab) newTab.close();
+                setActionError(err instanceof Error ? err.message : 'Failed to open tracking page.');
+              } finally {
+                setRegeneratingReceipt(false);
+              }
+            }}
+          >
+            Open QR Tracking Page
           </Button>
           <Button variant="outlined" startIcon={<Print />} onClick={() => window.print()}>
             Print
@@ -359,46 +451,74 @@ export const WorkRequestDetailPage: React.FC = () => {
                       )}
                   </Box>
                   <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1.5 }}>
-                    {wr.serviceItems.map((item, idx) => (
-                      <Box
-                        key={item.id}
-                        sx={{
-                          p: 1.75,
-                          borderRadius: 1.5,
-                          border: '1px solid',
-                          borderColor: 'divider',
-                          display: 'flex',
-                          flexDirection: 'column',
-                          gap: 0.75,
-                        }}
-                      >
-                        <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 1 }}>
-                          <Typography variant="subtitle2" fontWeight={700}>
-                            #{idx + 1}: {item.title}
-                          </Typography>
-                          {item.linkedWorkOrderId ? (
-                            <Chip
-                              size="small"
-                              color="secondary"
-                              label={`Work Order: ${item.linkedWorkOrderNumber}`}
-                              onClick={() => navigate(`/work-orders/${item.linkedWorkOrderId}`)}
-                              sx={{ cursor: 'pointer', fontWeight: 600 }}
-                            />
-                          ) : (
-                            canCreateWo &&
-                            (wr.status === 'Approved' || wr.status === 'Converted to Work Order') && (
-                              <Button
-                                size="small"
-                                variant="outlined"
-                                color="secondary"
-                                startIcon={<Engineering />}
-                                onClick={() => handleConvertToWo(item.id)}
-                              >
-                                Create Work Order
-                              </Button>
-                            )
-                          )}
-                        </Box>
+                    {wr.serviceItems.map((item, idx) => {
+                      const itemInst =
+                        approvalInstances.find((inst) => inst.serviceItemIds?.includes(item.id)) ??
+                        approvalInstances.find((inst) => inst.status === 'Pending');
+                      const stepIdx = itemInst?.currentStepIndex ?? 0;
+                      const currentApproverUid =
+                        itemInst?.status === 'Pending' ? itemInst.approverUids?.[stepIdx] : undefined;
+                      const currentApprover = currentApproverUid
+                        ? allUsers.find((u) => u.uid === currentApproverUid)
+                        : undefined;
+                      return (
+                        <Box
+                          key={item.id}
+                          sx={{
+                            p: 1.75,
+                            borderRadius: 1.5,
+                            border: '1px solid',
+                            borderColor: 'divider',
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: 0.75,
+                          }}
+                        >
+                          <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 1 }}>
+                            <Typography variant="subtitle2" fontWeight={700}>
+                              #{idx + 1}: {item.title}
+                            </Typography>
+                            <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, flexWrap: 'wrap' }}>
+                              {item.approvalTag && (
+                                <Chip size="small" color="info" variant="outlined" label={item.approvalTag} />
+                              )}
+                              {currentApproverUid && (
+                                <Chip
+                                  size="small"
+                                  color="primary"
+                                  variant="outlined"
+                                  label={`Current Approver (Step ${stepIdx + 1}/${itemInst?.approverUids?.length ?? 1}): ${
+                                    currentApprover
+                                      ? `${currentApprover.firstName} ${currentApprover.lastName}`
+                                      : currentApproverUid
+                                  }`}
+                                />
+                              )}
+                              {item.linkedWorkOrderId ? (
+                                <Chip
+                                  size="small"
+                                  color="secondary"
+                                  label={`Work Order: ${item.linkedWorkOrderNumber}`}
+                                  onClick={() => navigate(`/work-orders/${item.linkedWorkOrderId}`)}
+                                  sx={{ cursor: 'pointer', fontWeight: 600 }}
+                                />
+                              ) : (
+                                canCreateWo &&
+                                (wr.status === 'Approved' || wr.status === 'Partially Approved' || wr.status === 'Converted to Work Order') &&
+                                (item.approvalStatus === 'Approved' || !item.approvalStatus) && (
+                                  <Button
+                                    size="small"
+                                    variant="outlined"
+                                    color="secondary"
+                                    startIcon={<Engineering />}
+                                    onClick={() => handleConvertToWo(item.id)}
+                                  >
+                                    Create Work Order
+                                  </Button>
+                                )
+                              )}
+                            </Box>
+                          </Box>
                         <Typography variant="caption" color="text.secondary">
                           Category: {item.categoryName}
                           {item.serviceFee || item.estimatedCost
@@ -409,7 +529,8 @@ export const WorkRequestDetailPage: React.FC = () => {
                           {item.description}
                         </Typography>
                       </Box>
-                    ))}
+                      );
+                    })}
                   </Box>
                 </>
               )}
@@ -466,57 +587,106 @@ export const WorkRequestDetailPage: React.FC = () => {
                   </StepLabel>
                 </Step>
               </Stepper>
+              {approvalInstances.some((i) => (i.approverUids ?? []).length > 0) && (
+                <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1, pt: 1 }}>
+                  {approvalInstances
+                    .filter((i) => (i.approverUids ?? []).length > 0)
+                    .map((inst) => {
+                      const stepIdx = inst.currentStepIndex ?? 0;
+                      const uids = inst.approverUids ?? [];
+                      return (
+                        <Box key={inst.id} sx={{ display: 'flex', alignItems: 'center', gap: 0.75, flexWrap: 'wrap' }}>
+                          <Typography variant="caption" color="text.secondary" fontWeight={600}>
+                            {inst.method === 'SEQUENTIAL' || inst.method === 'FIXED_WORKFLOW'
+                              ? 'Sequential Approvers:'
+                              : 'Approvers:'}
+                          </Typography>
+                          {uids.map((uid, idx) => {
+                            const u = allUsers.find((usr) => usr.uid === uid);
+                            const name = u ? `${u.firstName} ${u.lastName}` : uid;
+                            const isDone = inst.status === 'Approved' || idx < stepIdx;
+                            const isCurrent = inst.status === 'Pending' && idx === stepIdx;
+                            return (
+                              <Chip
+                                key={`${inst.id}-${uid}-${idx}`}
+                                size="small"
+                                color={isDone ? 'success' : isCurrent ? 'primary' : 'default'}
+                                variant={isCurrent ? 'filled' : 'outlined'}
+                                label={`${idx + 1}. ${name}${isDone ? ' ✓' : isCurrent ? ' (Current)' : ''}`}
+                              />
+                            );
+                          })}
+                        </Box>
+                      );
+                    })}
+                </Box>
+              )}
             </CardContent>
           </Card>
 
-          <Card>
-            <CardContent sx={{ p: 3, display: 'flex', flexDirection: 'column', gap: 2 }}>
-              <Typography variant="subtitle1" fontWeight={700}>
-                Evaluation &amp; Workflow Actions
-              </Typography>
-              <TextField
-                label="Internal Remarks (Private)"
-                value={remarks}
-                onChange={(e) => setRemarks(e.target.value)}
-                multiline
-                rows={2}
-                size="small"
-                fullWidth
-              />
-              <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1 }}>
-                <Button size="small" variant="outlined" startIcon={<Rule />} onClick={handleEvaluateRules}>
-                  Run Approval Rules
-                </Button>
-                {canApprove && wr.status !== 'Approved' && (
-                  <Button
-                    size="small"
-                    variant="contained"
-                    color="success"
-                    startIcon={<CheckCircle />}
-                    onClick={() => handleTransition('Approved')}
-                  >
-                    Approve
-                  </Button>
+          {canViewEvaluationActions && (
+            <Card>
+              <CardContent sx={{ p: 3, display: 'flex', flexDirection: 'column', gap: 2 }}>
+                <Typography variant="subtitle1" fontWeight={700}>
+                  Evaluation &amp; Workflow Actions
+                </Typography>
+                {myPendingInstance && (
+                  <Alert severity="info" sx={{ py: 0.5 }}>
+                    You are the current assigned approver (Step {(myPendingInstance.currentStepIndex ?? 0) + 1} of{' '}
+                    {myPendingInstance.approverUids?.length ?? 1}).
+                  </Alert>
                 )}
-                {canApprove && wr.status !== 'Rejected' && (
-                  <Button size="small" variant="outlined" color="error" onClick={() => handleTransition('Rejected')}>
-                    Reject
-                  </Button>
-                )}
-                {canCreateWo && wr.status === 'Approved' && !wr.linkedWorkOrderId && (
-                  <Button
-                    size="small"
-                    variant="contained"
-                    color="secondary"
-                    startIcon={<Engineering />}
-                    onClick={() => handleConvertToWo()}
-                  >
-                    Convert to Work Order
-                  </Button>
-                )}
-              </Box>
-            </CardContent>
-          </Card>
+                <TextField
+                  label="Internal Remarks (Private)"
+                  value={remarks}
+                  onChange={(e) => setRemarks(e.target.value)}
+                  multiline
+                  rows={2}
+                  size="small"
+                  fullWidth
+                />
+                <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1 }}>
+                  {!hasAssignedPendingInstances && (
+                    <Button size="small" variant="outlined" startIcon={<Rule />} onClick={handleEvaluateRules}>
+                      Run Approval Rules
+                    </Button>
+                  )}
+                  {(myPendingInstance || (canApprove && wr.status !== 'Approved')) && (
+                    <Button
+                      size="small"
+                      variant="contained"
+                      color="success"
+                      startIcon={<CheckCircle />}
+                      onClick={() => (myPendingInstance ? handleInstanceDecision('Approve') : handleTransition('Approved'))}
+                    >
+                      Approve
+                    </Button>
+                  )}
+                  {(myPendingInstance || (canApprove && wr.status !== 'Rejected')) && (
+                    <Button
+                      size="small"
+                      variant="outlined"
+                      color="error"
+                      onClick={() => (myPendingInstance ? handleInstanceDecision('Reject') : handleTransition('Rejected'))}
+                    >
+                      Reject
+                    </Button>
+                  )}
+                  {canCreateWo && wr.status === 'Approved' && !wr.linkedWorkOrderId && (
+                    <Button
+                      size="small"
+                      variant="contained"
+                      color="secondary"
+                      startIcon={<Engineering />}
+                      onClick={() => handleConvertToWo()}
+                    >
+                      Convert to Work Order
+                    </Button>
+                  )}
+                </Box>
+              </CardContent>
+            </Card>
+          )}
         </Grid>
 
         <Grid size={{ xs: 12, lg: 5 }}>

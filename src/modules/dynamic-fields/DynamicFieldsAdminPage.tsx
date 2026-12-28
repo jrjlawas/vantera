@@ -27,6 +27,7 @@ import { useSearchParams } from 'react-router-dom';
 import { db } from '@/services/firebase/config';
 import { recordAuditLog } from '@/services/operations/auditService';
 import {
+  AssetFieldConfig,
   DynamicFieldDefinition,
   DynamicFieldType,
   DynamicFormVersion,
@@ -90,6 +91,24 @@ const DEFAULT_SC_FIELDS: ServiceCounterFieldConfig = {
   allowOnlinePayment: true,
 };
 
+const DEFAULT_ASSET_FIELDS: AssetFieldConfig = {
+  showCategory: true,
+  showStatus: true,
+  showLocation: true,
+  showSerialNumber: true,
+  showManufacturer: true,
+  showModel: true,
+  showNotes: true,
+  showAssetTagColumn: true,
+  showNameColumn: true,
+  showCategoryColumn: true,
+  showLocationColumn: true,
+  showSerialNumberColumn: true,
+  showManufacturerColumn: false,
+  showModelColumn: false,
+  showStatusColumn: true,
+};
+
 export const DynamicFieldsAdminPage: React.FC = () => {
   const queryClient = useQueryClient();
   const [searchParams] = useSearchParams();
@@ -101,8 +120,10 @@ export const DynamicFieldsAdminPage: React.FC = () => {
     hasPermission('workflow_management', 'dynamic_fields', 'Manage') ||
     isSuperAdmin;
 
-  const initialTab = (searchParams.get('tab') as 'visibility' | 'work_orders' | 'service_counter' | 'library') || 'visibility';
-  const [tab, setTab] = useState<'visibility' | 'work_orders' | 'service_counter' | 'library'>(initialTab);
+  const initialTab =
+    (searchParams.get('tab') as 'visibility' | 'work_orders' | 'service_counter' | 'assets' | 'library') ||
+    'visibility';
+  const [tab, setTab] = useState<'visibility' | 'work_orders' | 'service_counter' | 'assets' | 'library'>(initialTab);
   const [open, setOpen] = useState(false);
   const [visFeedback, setVisFeedback] = useState<string | null>(null);
   const [savingVis, setSavingVis] = useState(false);
@@ -111,6 +132,9 @@ export const DynamicFieldsAdminPage: React.FC = () => {
   const [scFeedback, setScFeedback] = useState<string | null>(null);
   const [savingSc, setSavingSc] = useState(false);
   const [scFields, setScFields] = useState<ServiceCounterFieldConfig>(DEFAULT_SC_FIELDS);
+  const [assetFeedback, setAssetFeedback] = useState<string | null>(null);
+  const [savingAssets, setSavingAssets] = useState(false);
+  const [assetFields, setAssetFields] = useState<AssetFieldConfig>(DEFAULT_ASSET_FIELDS);
 
   const [newStatusLabel, setNewStatusLabel] = useState('');
   const [newStatusCategory, setNewStatusCategory] = useState<WorkOrderStatusCategory>('Pending');
@@ -199,6 +223,59 @@ export const DynamicFieldsAdminPage: React.FC = () => {
       setScFeedback('Service Counter field configuration saved.');
     } finally {
       setSavingSc(false);
+    }
+  };
+
+  const { data: savedAssetForm } = useQuery({
+    queryKey: ['asset-form-config'],
+    queryFn: async () => {
+      const snap = await getDoc(doc(db, 'dynamicFormVersions', 'assets_default'));
+      return snap.exists() ? (snap.data() as DynamicFormVersion) : null;
+    },
+  });
+
+  useEffect(() => {
+    if (savedAssetForm?.assetFields) {
+      setAssetFields({ ...DEFAULT_ASSET_FIELDS, ...savedAssetForm.assetFields });
+    }
+  }, [savedAssetForm]);
+
+  const handleSaveAssetConfig = async () => {
+    if (!profile) return;
+    setSavingAssets(true);
+    setAssetFeedback(null);
+    try {
+      await setDoc(
+        doc(db, 'dynamicFormVersions', 'assets_default'),
+        {
+          id: 'assets_default',
+          targetModule: 'assets',
+          versionNumber: (savedAssetForm?.versionNumber ?? 0) + 1,
+          status: 'Published',
+          showLocationSection: false,
+          visibleLocationFields: [],
+          assetFields,
+          sections: [],
+          publishedAt: serverTimestamp(),
+          createdAt: savedAssetForm?.createdAt ?? serverTimestamp(),
+          createdBy: profile.uid,
+        },
+        { merge: true },
+      );
+      await recordAuditLog({
+        actorUid: profile.uid,
+        actorName: `${profile.firstName} ${profile.lastName}`,
+        action: 'UPDATE',
+        module: 'Workflow Management',
+        feature: 'Asset Registry Configuration',
+        targetRecordId: 'assets_default',
+        targetDisplayName: 'Asset Registry Fields',
+        description: 'Updated Asset Registry field visibility configuration',
+      });
+      await queryClient.invalidateQueries({ queryKey: ['asset-form-config'] });
+      setAssetFeedback('Asset Registry field configuration saved.');
+    } finally {
+      setSavingAssets(false);
     }
   };
 
@@ -466,12 +543,203 @@ export const DynamicFieldsAdminPage: React.FC = () => {
         )}
       </Box>
 
-      <Tabs value={tab} onChange={(_, v) => setTab(v)} sx={{ borderBottom: 1, borderColor: 'divider' }}>
+      <Tabs value={tab} onChange={(_, v) => setTab(v)} variant="scrollable" scrollButtons="auto" sx={{ borderBottom: 1, borderColor: 'divider' }}>
         <Tab label="Work Request Field Visibility" value="visibility" />
         <Tab label="Service Counter Fields" value="service_counter" />
         <Tab label="Work Order Config & Statuses" value="work_orders" />
+        <Tab label="Asset Registry Fields" value="assets" />
         <Tab label="Central Field Library" value="library" />
       </Tabs>
+
+      {tab === 'assets' && (
+        <Card>
+          <CardContent sx={{ p: 3, display: 'flex', flexDirection: 'column', gap: 2.5 }}>
+            <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 1 }}>
+              <Box>
+                <Typography variant="h6" fontWeight={700}>
+                  Asset Registry Field Configuration
+                </Typography>
+                <Typography variant="body2" color="text.secondary">
+                  Enable or disable fields shown when adding, editing, or viewing Assets in the Asset Registry.
+                </Typography>
+              </Box>
+              {canManageForms && (
+                <Button variant="contained" startIcon={<Save />} onClick={handleSaveAssetConfig} disabled={savingAssets}>
+                  {savingAssets ? 'Saving...' : 'Save Asset Config'}
+                </Button>
+              )}
+            </Box>
+
+            {assetFeedback && <Alert severity="success">{assetFeedback}</Alert>}
+
+            <Divider />
+
+            <Typography variant="subtitle2" fontWeight={700}>
+              Configurable Asset Fields (Add &amp; Edit)
+            </Typography>
+            <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr' }, gap: 1.5 }}>
+              <FormControlLabel
+                control={
+                  <Switch
+                    checked={assetFields.showCategory}
+                    disabled={!canManageForms}
+                    onChange={(e) => setAssetFields({ ...assetFields, showCategory: e.target.checked })}
+                  />
+                }
+                label="Work / Service Category"
+              />
+              <FormControlLabel
+                control={
+                  <Switch
+                    checked={assetFields.showStatus}
+                    disabled={!canManageForms}
+                    onChange={(e) => setAssetFields({ ...assetFields, showStatus: e.target.checked })}
+                  />
+                }
+                label="Asset Status"
+              />
+              <FormControlLabel
+                control={
+                  <Switch
+                    checked={assetFields.showLocation}
+                    disabled={!canManageForms}
+                    onChange={(e) => setAssetFields({ ...assetFields, showLocation: e.target.checked })}
+                  />
+                }
+                label="Location"
+              />
+              <FormControlLabel
+                control={
+                  <Switch
+                    checked={assetFields.showSerialNumber}
+                    disabled={!canManageForms}
+                    onChange={(e) => setAssetFields({ ...assetFields, showSerialNumber: e.target.checked })}
+                  />
+                }
+                label="Serial Number"
+              />
+              <FormControlLabel
+                control={
+                  <Switch
+                    checked={assetFields.showManufacturer}
+                    disabled={!canManageForms}
+                    onChange={(e) => setAssetFields({ ...assetFields, showManufacturer: e.target.checked })}
+                  />
+                }
+                label="Manufacturer"
+              />
+              <FormControlLabel
+                control={
+                  <Switch
+                    checked={assetFields.showModel}
+                    disabled={!canManageForms}
+                    onChange={(e) => setAssetFields({ ...assetFields, showModel: e.target.checked })}
+                  />
+                }
+                label="Model"
+              />
+              <FormControlLabel
+                control={
+                  <Switch
+                    checked={assetFields.showNotes}
+                    disabled={!canManageForms}
+                    onChange={(e) => setAssetFields({ ...assetFields, showNotes: e.target.checked })}
+                  />
+                }
+                label="Notes"
+              />
+            </Box>
+
+            <Divider />
+
+            <Typography variant="subtitle2" fontWeight={700}>
+              Asset Registry Table Columns
+            </Typography>
+            <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr' }, gap: 1.5 }}>
+              <FormControlLabel
+                control={
+                  <Switch
+                    checked={assetFields.showAssetTagColumn ?? true}
+                    disabled={!canManageForms}
+                    onChange={(e) => setAssetFields({ ...assetFields, showAssetTagColumn: e.target.checked })}
+                  />
+                }
+                label="Column: Asset Tag"
+              />
+              <FormControlLabel
+                control={
+                  <Switch
+                    checked={assetFields.showNameColumn ?? true}
+                    disabled={!canManageForms}
+                    onChange={(e) => setAssetFields({ ...assetFields, showNameColumn: e.target.checked })}
+                  />
+                }
+                label="Column: Asset Name"
+              />
+              <FormControlLabel
+                control={
+                  <Switch
+                    checked={assetFields.showCategoryColumn ?? true}
+                    disabled={!canManageForms}
+                    onChange={(e) => setAssetFields({ ...assetFields, showCategoryColumn: e.target.checked })}
+                  />
+                }
+                label="Column: Work Category"
+              />
+              <FormControlLabel
+                control={
+                  <Switch
+                    checked={assetFields.showLocationColumn ?? true}
+                    disabled={!canManageForms}
+                    onChange={(e) => setAssetFields({ ...assetFields, showLocationColumn: e.target.checked })}
+                  />
+                }
+                label="Column: Location"
+              />
+              <FormControlLabel
+                control={
+                  <Switch
+                    checked={assetFields.showSerialNumberColumn ?? true}
+                    disabled={!canManageForms}
+                    onChange={(e) => setAssetFields({ ...assetFields, showSerialNumberColumn: e.target.checked })}
+                  />
+                }
+                label="Column: Serial #"
+              />
+              <FormControlLabel
+                control={
+                  <Switch
+                    checked={assetFields.showManufacturerColumn ?? false}
+                    disabled={!canManageForms}
+                    onChange={(e) => setAssetFields({ ...assetFields, showManufacturerColumn: e.target.checked })}
+                  />
+                }
+                label="Column: Manufacturer"
+              />
+              <FormControlLabel
+                control={
+                  <Switch
+                    checked={assetFields.showModelColumn ?? false}
+                    disabled={!canManageForms}
+                    onChange={(e) => setAssetFields({ ...assetFields, showModelColumn: e.target.checked })}
+                  />
+                }
+                label="Column: Model"
+              />
+              <FormControlLabel
+                control={
+                  <Switch
+                    checked={assetFields.showStatusColumn ?? true}
+                    disabled={!canManageForms}
+                    onChange={(e) => setAssetFields({ ...assetFields, showStatusColumn: e.target.checked })}
+                  />
+                }
+                label="Column: Status"
+              />
+            </Box>
+          </CardContent>
+        </Card>
+      )}
 
       {tab === 'service_counter' && (
         <Card>

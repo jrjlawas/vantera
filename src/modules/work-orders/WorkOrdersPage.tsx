@@ -29,13 +29,18 @@ import {
 } from '@/services/operations/workService';
 import { HalfA4ReceiptDialog, ReceiptViewData } from '@/components/dialogs/HalfA4ReceiptDialog';
 import { LoadingOverlay } from '@/components/feedback/LoadingOverlay';
-import { PriorityLevel, WorkOrder, WorkOrderStatus, WorkRequestCategory } from '@/types/work';
+import { SearchableSelect } from '@/components/forms/SearchableSelect';
+import { Asset, PriorityLevel, WorkOrder, WorkOrderStatus, WorkRequestCategory } from '@/types/work';
 import { useAuthStore } from '@/stores/authStore';
+import { useUiStore } from '@/stores/uiStore';
+import { getTerminology } from '@/utils/terminology';
 
 export const WorkOrdersPage: React.FC = () => {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const { profile, hasPermission } = useAuthStore();
+  const { businessProfile } = useUiStore();
+  const { assetSingular, assetPlural, workCategorySingular } = getTerminology(businessProfile);
   const canCreate = hasPermission('work_orders', 'orders', 'Create');
   const canConfigFields =
     hasPermission('workflow_management', 'configure_fields', 'Manage') ||
@@ -59,6 +64,9 @@ export const WorkOrdersPage: React.FC = () => {
     title: '',
     description: '',
     categoryId: '',
+    assetId: '',
+    assetNameSnapshot: '',
+    quantity: 1,
     priority: 'Medium' as PriorityLevel,
     targetCompletionDate: '',
     instructions: '',
@@ -80,6 +88,22 @@ export const WorkOrdersPage: React.FC = () => {
     },
   });
 
+  const { data: assets = [] } = useQuery({
+    queryKey: ['work-order-assets'],
+    queryFn: async () => {
+      const snap = await getDocs(query(collection(db, 'assets'), limit(500)));
+      return snap.docs
+        .map((d) => ({ id: d.id, ...d.data() }) as Asset)
+        .filter((a) => a.status !== 'Deactivated' && a.status !== 'Disposed');
+    },
+  });
+
+  const getAssetsForCategory = (categoryId: string): Asset[] => {
+    const cat = categories.find((c) => c.id === categoryId);
+    const allowed = new Set(cat?.assetIds ?? []);
+    return assets.filter((a) => allowed.has(a.id) || a.categoryId === categoryId);
+  };
+
   const { data: woLogs = [] } = useQuery({
     queryKey: ['work-order-history', selected?.id],
     queryFn: async () => {
@@ -96,10 +120,20 @@ export const WorkOrdersPage: React.FC = () => {
 
   const handleCreateDirect = async () => {
     if (!profile) return;
+    const catId = directForm.categoryId || categories.find((c) => c.isActive)?.id || '';
+    const catAssets = getAssetsForCategory(catId);
+    const assetId =
+      directForm.assetId && catAssets.some((a) => a.id === directForm.assetId)
+        ? directForm.assetId
+        : catAssets[0]?.id || '';
+    const assetObj = catAssets.find((a) => a.id === assetId);
     await createWorkOrder(
       {
         source: 'Direct',
         ...directForm,
+        categoryId: catId,
+        assetId: assetId || undefined,
+        assetNameSnapshot: assetObj ? `${assetObj.assetTag} — ${assetObj.name}` : directForm.assetNameSnapshot || undefined,
       },
       profile,
     );
@@ -203,19 +237,75 @@ export const WorkOrdersPage: React.FC = () => {
             onChange={(e) => setDirectForm({ ...directForm, title: e.target.value })}
             required
           />
-          <TextField
-            select
-            label="Category"
-            value={directForm.categoryId}
-            onChange={(e) => setDirectForm({ ...directForm, categoryId: e.target.value })}
+          <SearchableSelect
+            label={workCategorySingular}
+            value={directForm.categoryId || categories.find((c) => c.isActive && (c.allowDirectWorkOrder ?? true))?.id || ''}
+            options={categories
+              .filter((c) => c.isActive && (c.allowDirectWorkOrder ?? true))
+              .map((c) => ({
+                id: c.id,
+                label: c.name,
+                secondary: c.description || undefined,
+              }))}
+            onChange={(nextCatId) => {
+              const nextAssets = getAssetsForCategory(nextCatId);
+              const firstA = nextAssets[0];
+              setDirectForm({
+                ...directForm,
+                categoryId: nextCatId,
+                assetId: firstA?.id ?? '',
+                assetNameSnapshot: firstA ? `${firstA.assetTag} — ${firstA.name}` : '',
+              });
+            }}
             required
-          >
-            {categories.map((c) => (
-              <MenuItem key={c.id} value={c.id}>
-                {c.name}
-              </MenuItem>
-            ))}
-          </TextField>
+          />
+          {(() => {
+            const catId = directForm.categoryId || categories.find((c) => c.isActive)?.id || '';
+            const catAssets = getAssetsForCategory(catId);
+            const effectiveAssetId =
+              directForm.assetId && catAssets.some((a) => a.id === directForm.assetId)
+                ? directForm.assetId
+                : catAssets[0]?.id || '';
+            return (
+              <SearchableSelect
+                label={assetSingular}
+                value={effectiveAssetId}
+                options={catAssets.map((a) => ({
+                  id: a.id,
+                  label: `${a.assetTag} — ${a.name}`,
+                  secondary: [a.locationName, a.serialNumber].filter(Boolean).join(' • ') || undefined,
+                }))}
+                onChange={(nextAssetId) => {
+                  const assetObj = catAssets.find((a) => a.id === nextAssetId);
+                  setDirectForm({
+                    ...directForm,
+                    categoryId: catId,
+                    assetId: nextAssetId,
+                    assetNameSnapshot: assetObj ? `${assetObj.assetTag} — ${assetObj.name}` : '',
+                  });
+                }}
+                disabled={catAssets.length === 0}
+                helperText={
+                  catAssets.length === 0
+                    ? `No ${assetPlural.toLowerCase()} assigned to this ${workCategorySingular}`
+                    : undefined
+                }
+              />
+            );
+          })()}
+          <TextField
+            label="Quantity"
+            type="number"
+            inputProps={{ min: 1, step: 1 }}
+            value={directForm.quantity}
+            onChange={(e) =>
+              setDirectForm({
+                ...directForm,
+                quantity: Math.max(1, Math.floor(Number(e.target.value) || 1)),
+              })
+            }
+            required
+          />
           <TextField
             label="Description"
             value={directForm.description}
@@ -225,7 +315,7 @@ export const WorkOrdersPage: React.FC = () => {
             required
           />
           <TextField
-            label="Target Completion Date"
+            label="Due Date / Target Completion Date"
             type="date"
             InputLabelProps={{ shrink: true }}
             value={directForm.targetCompletionDate}

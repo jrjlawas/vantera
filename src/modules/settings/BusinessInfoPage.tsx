@@ -1,13 +1,35 @@
 import React, { useEffect, useState } from 'react';
-import { Alert, Box, Button, Card, CardContent, Divider, MenuItem, TextField, Typography } from '@mui/material';
-import { Save, Upload } from '@mui/icons-material';
+import {
+  Alert,
+  Box,
+  Button,
+  Card,
+  CardContent,
+  Dialog,
+  DialogActions,
+  DialogContent,
+  DialogTitle,
+  Divider,
+  MenuItem,
+  TextField,
+  Typography,
+} from '@mui/material';
+import { DeleteSweep, Save, Upload } from '@mui/icons-material';
+import { useQueryClient } from '@tanstack/react-query';
 import { saveBusinessProfile } from '@/services/operations/adminService';
+import { resetOperationalData } from '@/services/operations/workService';
+import { LoadingOverlay } from '@/components/feedback/LoadingOverlay';
 import { COUNTRY_PHONE_CONFIGS } from '@/utils/phoneMask';
 import { useAuthStore } from '@/stores/authStore';
 import { useUiStore } from '@/stores/uiStore';
 
 export const BusinessInfoPage: React.FC = () => {
-  const { profile } = useAuthStore();
+  const queryClient = useQueryClient();
+  const { profile, role, hasPermission } = useAuthStore();
+  const canCleanup =
+    profile?.roleId === 'super_admin' ||
+    Boolean(role?.isSystemProtected) ||
+    hasPermission('system_settings', 'operational_reset', 'Manage');
   const { businessProfile } = useUiStore();
   const [name, setName] = useState(businessProfile.businessName);
   const [description, setDescription] = useState(businessProfile.businessDescription);
@@ -21,9 +43,34 @@ export const BusinessInfoPage: React.FC = () => {
     initialCurr !== 'USD' && initialCurr !== 'PHP' ? initialCurr : '',
   );
   const [country, setCountry] = useState(businessProfile.country || 'US');
+  const initialAssetLabel = businessProfile.assetLabel?.trim() || 'Asset';
+  const [assetLabelMode, setAssetLabelMode] = useState<'Asset' | 'Product' | 'Service' | 'Others'>(
+    initialAssetLabel === 'Asset' || initialAssetLabel === 'Product' || initialAssetLabel === 'Service'
+      ? initialAssetLabel
+      : 'Others',
+  );
+  const [customAssetLabel, setCustomAssetLabel] = useState(
+    initialAssetLabel !== 'Asset' && initialAssetLabel !== 'Product' && initialAssetLabel !== 'Service'
+      ? initialAssetLabel
+      : '',
+  );
+  const initialCatLabel = businessProfile.workCategoryLabel?.trim() || 'Work Category';
+  const [catLabelMode, setCatLabelMode] = useState<'Work Category' | 'Product Category' | 'Service Category' | 'Others'>(
+    initialCatLabel === 'Work Category' || initialCatLabel === 'Product Category' || initialCatLabel === 'Service Category'
+      ? initialCatLabel
+      : 'Others',
+  );
+  const [customCatLabel, setCustomCatLabel] = useState(
+    initialCatLabel !== 'Work Category' && initialCatLabel !== 'Product Category' && initialCatLabel !== 'Service Category'
+      ? initialCatLabel
+      : '',
+  );
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [cleanupOpen, setCleanupOpen] = useState(false);
+  const [cleanupConfirmText, setCleanupConfirmText] = useState('');
+  const [cleaningUp, setCleaningUp] = useState(false);
 
   useEffect(() => {
     setName(businessProfile.businessName);
@@ -34,6 +81,16 @@ export const BusinessInfoPage: React.FC = () => {
     setCurrencyMode(curr === 'USD' ? 'USD' : curr === 'PHP' ? 'PHP' : 'Others');
     setCustomCurrency(curr !== 'USD' && curr !== 'PHP' ? curr : '');
     setCountry(businessProfile.country || 'US');
+    const aLabel = businessProfile.assetLabel?.trim() || 'Asset';
+    setAssetLabelMode(aLabel === 'Asset' || aLabel === 'Product' || aLabel === 'Service' ? aLabel : 'Others');
+    setCustomAssetLabel(aLabel !== 'Asset' && aLabel !== 'Product' && aLabel !== 'Service' ? aLabel : '');
+    const cLabel = businessProfile.workCategoryLabel?.trim() || 'Work Category';
+    setCatLabelMode(
+      cLabel === 'Work Category' || cLabel === 'Product Category' || cLabel === 'Service Category' ? cLabel : 'Others',
+    );
+    setCustomCatLabel(
+      cLabel !== 'Work Category' && cLabel !== 'Product Category' && cLabel !== 'Service Category' ? cLabel : '',
+    );
   }, [businessProfile]);
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -81,6 +138,8 @@ export const BusinessInfoPage: React.FC = () => {
     setSaving(true);
     try {
       const resolvedCurrency = currencyMode === 'Others' ? customCurrency.trim().toUpperCase() || 'USD' : currencyMode;
+      const resolvedAssetLabel = assetLabelMode === 'Others' ? customAssetLabel.trim() || 'Asset' : assetLabelMode;
+      const resolvedCatLabel = catLabelMode === 'Others' ? customCatLabel.trim() || 'Work Category' : catLabelMode;
       await saveBusinessProfile(
         {
           businessName: name,
@@ -89,6 +148,8 @@ export const BusinessInfoPage: React.FC = () => {
           browserTabLogo: tabLogo || undefined,
           currency: resolvedCurrency,
           country,
+          assetLabel: resolvedAssetLabel,
+          workCategoryLabel: resolvedCatLabel,
         },
         profile,
       );
@@ -97,6 +158,26 @@ export const BusinessInfoPage: React.FC = () => {
       setError(err instanceof Error ? err.message : 'Failed to save business profile.');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleCleanupData = async () => {
+    if (!profile || cleanupConfirmText.trim().toUpperCase() !== 'RESET') return;
+    setError(null);
+    setSuccess(null);
+    setCleaningUp(true);
+    try {
+      const res = await resetOperationalData(profile, canCleanup);
+      await queryClient.invalidateQueries();
+      setCleanupOpen(false);
+      setCleanupConfirmText('');
+      setSuccess(
+        `Operational data cleanup complete. Removed ${res.totalDeleted} record(s) across Work Requests, Work Orders, Approvals, Service Counter Transactions, and Sequence Counters.`,
+      );
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to clean up operational data.');
+    } finally {
+      setCleaningUp(false);
     }
   };
 
@@ -164,6 +245,62 @@ export const BusinessInfoPage: React.FC = () => {
                 required
               />
             )}
+          </Box>
+
+          <Divider />
+
+          <Box>
+            <Typography variant="subtitle2" fontWeight={700} gutterBottom>
+              Terminology Configuration
+            </Typography>
+            <Typography variant="caption" color="text.secondary" display="block" sx={{ mb: 1.5 }}>
+              Customize how &ldquo;Asset&rdquo; and &ldquo;Work Category&rdquo; are labeled across navigation, forms, and tables.
+            </Typography>
+            <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr' }, gap: 2 }}>
+              <TextField
+                select
+                label='Label for "Asset"'
+                value={assetLabelMode}
+                onChange={(e) => setAssetLabelMode(e.target.value as 'Asset' | 'Product' | 'Service' | 'Others')}
+              >
+                <MenuItem value="Asset">Asset (Default)</MenuItem>
+                <MenuItem value="Product">Product</MenuItem>
+                <MenuItem value="Service">Service</MenuItem>
+                <MenuItem value="Others">Others (Custom Name)</MenuItem>
+              </TextField>
+
+              <TextField
+                select
+                label='Label for "Work Category"'
+                value={catLabelMode}
+                onChange={(e) =>
+                  setCatLabelMode(e.target.value as 'Work Category' | 'Product Category' | 'Service Category' | 'Others')
+                }
+              >
+                <MenuItem value="Work Category">Work Category (Default)</MenuItem>
+                <MenuItem value="Product Category">Product Category</MenuItem>
+                <MenuItem value="Service Category">Service Category</MenuItem>
+                <MenuItem value="Others">Others (Custom Name)</MenuItem>
+              </TextField>
+
+              {assetLabelMode === 'Others' && (
+                <TextField
+                  label='Custom Label for "Asset" (e.g. Equipment, Unit)'
+                  value={customAssetLabel}
+                  onChange={(e) => setCustomAssetLabel(e.target.value)}
+                  required
+                />
+              )}
+
+              {catLabelMode === 'Others' && (
+                <TextField
+                  label='Custom Label for "Work Category" (e.g. Item Category)'
+                  value={customCatLabel}
+                  onChange={(e) => setCustomCatLabel(e.target.value)}
+                  required
+                />
+              )}
+            </Box>
           </Box>
 
           <Box>
@@ -250,6 +387,67 @@ export const BusinessInfoPage: React.FC = () => {
           </Box>
         </CardContent>
       </Card>
+
+      {canCleanup && (
+        <Card sx={{ border: '1px solid', borderColor: 'error.main' }}>
+          <CardContent sx={{ p: 3, display: 'flex', flexDirection: 'column', gap: 1.5 }}>
+            <Typography variant="h6" fontWeight={700} color="error.main">
+              Data Reset &amp; Cleanup
+            </Typography>
+            <Typography variant="body2" color="text.secondary">
+              Permanently remove all Work Requests, Work Orders, Approval Instances, Service Counter &amp; Payment
+              Transactions, Public Tracking Tokens, and reset sequence numbering back to 000001. Users, Roles,
+              Departments, Categories, Approval Rules, Form Configurations, and Branding are preserved.
+            </Typography>
+            <Box sx={{ display: 'flex', justifyContent: 'flex-end', mt: 1 }}>
+              <Button
+                variant="outlined"
+                color="error"
+                startIcon={<DeleteSweep />}
+                onClick={() => {
+                  setCleanupConfirmText('');
+                  setCleanupOpen(true);
+                }}
+              >
+                Reset / Cleanup Work &amp; Approval Data
+              </Button>
+            </Box>
+          </CardContent>
+        </Card>
+      )}
+
+      <Dialog open={cleanupOpen} onClose={() => !cleaningUp && setCleanupOpen(false)} maxWidth="xs" fullWidth>
+        <DialogTitle color="error.main">Confirm Operational Data Reset</DialogTitle>
+        <DialogContent sx={{ display: 'flex', flexDirection: 'column', gap: 2, pt: '12px !important' }}>
+          <Alert severity="warning">
+            This will permanently delete all Work Requests, Work Orders, Approvals, Service Counter &amp; Payment
+            Transactions, and reset numbering sequences. This action cannot be undone.
+          </Alert>
+          <TextField
+            label='Type "RESET" to confirm'
+            value={cleanupConfirmText}
+            onChange={(e) => setCleanupConfirmText(e.target.value)}
+            placeholder="RESET"
+            autoFocus
+            fullWidth
+          />
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setCleanupOpen(false)} disabled={cleaningUp}>
+            Cancel
+          </Button>
+          <Button
+            variant="contained"
+            color="error"
+            onClick={handleCleanupData}
+            disabled={cleaningUp || cleanupConfirmText.trim().toUpperCase() !== 'RESET'}
+          >
+            {cleaningUp ? 'Cleaning Up...' : 'Confirm Cleanup'}
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      <LoadingOverlay open={cleaningUp} message="Resetting Work Requests, Work Orders & Approvals..." />
     </Box>
   );
 };

@@ -14,7 +14,7 @@ import {
   TextField,
   Typography,
 } from '@mui/material';
-import { ArrowBack, Print, QrCode2, Save } from '@mui/icons-material';
+import { ArrowBack, OpenInNew, Print, QrCode2, Save } from '@mui/icons-material';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { collection, doc, getDoc, getDocs, limit, query, where } from 'firebase/firestore';
 import { useNavigate, useParams } from 'react-router-dom';
@@ -183,23 +183,52 @@ export const WorkOrderDetailPage: React.FC = () => {
           />
         </Box>
 
-        <Box sx={{ display: 'flex', gap: 1 }}>
+        <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
           <Button
             variant="outlined"
             startIcon={<QrCode2 />}
             disabled={regeneratingReceipt}
             onClick={async () => {
               if (!profile) return;
+              setActionError(null);
               setRegeneratingReceipt(true);
               try {
                 const res = await regenerateReceiptForRecord({ type: 'workOrder', recordId: wo.id }, profile);
                 setReceiptData(res);
+              } catch (err: unknown) {
+                setActionError(err instanceof Error ? err.message : 'Failed to regenerate receipt.');
               } finally {
                 setRegeneratingReceipt(false);
               }
             }}
           >
             Regenerate Receipt (QR)
+          </Button>
+          <Button
+            variant="outlined"
+            startIcon={<OpenInNew />}
+            disabled={regeneratingReceipt}
+            onClick={async () => {
+              if (!profile) return;
+              setActionError(null);
+              setRegeneratingReceipt(true);
+              const newTab = window.open('', '_blank');
+              try {
+                const res = await regenerateReceiptForRecord({ type: 'workOrder', recordId: wo.id }, profile);
+                if (newTab) {
+                  newTab.location.href = res.trackingUrl;
+                } else {
+                  window.open(res.trackingUrl, '_blank', 'noopener,noreferrer');
+                }
+              } catch (err: unknown) {
+                if (newTab) newTab.close();
+                setActionError(err instanceof Error ? err.message : 'Failed to open tracking page.');
+              } finally {
+                setRegeneratingReceipt(false);
+              }
+            }}
+          >
+            Open QR Tracking Page
           </Button>
           <Button variant="outlined" startIcon={<Print />} onClick={() => window.print()}>
             Print

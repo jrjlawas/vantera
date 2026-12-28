@@ -62,6 +62,7 @@ import {
 import { db } from '@/services/firebase/config';
 import { useAuthStore } from '@/stores/authStore';
 import { useUiStore } from '@/stores/uiStore';
+import { getTerminology } from '@/utils/terminology';
 import { playChatPing } from '@/utils/sound';
 import { BrandLogo } from '@/components/common/BrandLogo';
 import { authService } from '@/services/authentication/authService';
@@ -105,6 +106,7 @@ export const AppShell: React.FC = () => {
   const navigate = useNavigate();
   const { profile, role, hasPermission } = useAuthStore();
   const {
+    businessProfile,
     sidebarCollapsed,
     mobileDrawerOpen,
     themeModeOverride,
@@ -112,6 +114,7 @@ export const AppShell: React.FC = () => {
     setMobileDrawerOpen,
     setThemeModeOverride,
   } = useUiStore();
+  const { assetPlural } = getTerminology(businessProfile);
 
   const [userMenuAnchor, setUserMenuAnchor] = useState<null | HTMLElement>(null);
   const [notifAnchor, setNotifAnchor] = useState<null | HTMLElement>(null);
@@ -243,8 +246,8 @@ export const AppShell: React.FC = () => {
     () =>
       PRIMARY_NAV.filter(
         (item) => !item.module || !item.feature || hasPermission(item.module, item.feature, item.action ?? 'View'),
-      ),
-    [hasPermission],
+      ).map((item) => (item.path === '/assets' ? { ...item, label: assetPlural } : item)),
+    [hasPermission, assetPlural],
   );
 
   const visibleAdmin = useMemo(

@@ -3,11 +3,17 @@ import { useParams } from 'react-router-dom';
 import {
   Alert,
   Box,
+  Button,
   Card,
   CardContent,
   Chip,
   CircularProgress,
+  Dialog,
+  DialogActions,
+  DialogContent,
+  DialogTitle,
   Divider,
+  LinearProgress,
   Step,
   StepLabel,
   Stepper,
@@ -16,6 +22,24 @@ import {
 import { getPublicTrackingInfo } from '@/services/operations/workService';
 import { BrandLogo } from '@/components/common/BrandLogo';
 
+interface PublicServiceItem {
+  id: string;
+  title: string;
+  description?: string;
+  categoryName?: string;
+  quantity?: number;
+  assetNameSnapshot?: string;
+  targetCompletionDate?: string;
+  status: string;
+  statusCategory?: string;
+  approvalStatus?: string;
+  approvalTag?: string | null;
+  progressPercent?: number;
+  workOrderId?: string | null;
+  workOrderNumber?: string | null;
+  logs?: { action: string; actorName: string; note?: string; timestamp: string | null }[];
+}
+
 interface PublicTrackingResponse {
   requestNumber: string;
   maskedCustomerName: string;
@@ -23,32 +47,37 @@ interface PublicTrackingResponse {
   title: string;
   submissionDate: string | null;
   currentStatus: string;
+  paymentStatus?: string;
+  approvalStatus?: string;
+  approvalTag?: string | null;
   workOrderNumber: string | null;
   workOrderStatus: string | null;
   highlightedWorkOrderId?: string | null;
   highlightedWorkOrderNumber?: string | null;
   estimatedCompletion: string | null;
-  serviceItems?: {
-    id: string;
-    title: string;
-    categoryName?: string;
-    status: string;
-    workOrderId?: string | null;
-    workOrderNumber?: string | null;
-  }[];
-  relatedWorkOrders?: {
-    id: string;
-    workOrderNumber: string;
-    title: string;
-    categoryName?: string;
-    status: string;
-  }[];
+  serviceItems?: PublicServiceItem[];
   timeline: { status: string; publicNote: string; timestamp: string | null }[];
+}
+
+function resolveStatusColor(
+  status: string,
+  statusCategory?: string,
+): 'warning' | 'info' | 'success' | 'error' | 'default' {
+  const cat = (statusCategory || '').trim().toLowerCase();
+  const st = status.trim().toLowerCase();
+  if (cat === 'completed' || st === 'completed' || st === 'verified') return 'success';
+  if (cat === 'in progress' || st === 'in progress' || st === 'on hold' || st === 'pending verification' || st === 'reopened') {
+    return 'info';
+  }
+  if (cat === 'closed' || st === 'closed') return 'default';
+  if (cat === 'cancelled' || st === 'cancelled' || st === 'canceled' || st === 'rejected') return 'error';
+  return 'warning';
 }
 
 export const PublicTrackingPage: React.FC = () => {
   const { token } = useParams<{ token: string }>();
   const [data, setData] = useState<PublicTrackingResponse | null>(null);
+  const [selectedItem, setSelectedItem] = useState<PublicServiceItem | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -101,25 +130,30 @@ export const PublicTrackingPage: React.FC = () => {
 
                   <Divider sx={{ my: 2.5 }} />
 
-                  <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr' }, gap: 2 }}>
+                  <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: 'repeat(3, 1fr)' }, gap: 2 }}>
                     <Box>
                       <Typography variant="caption" color="text.secondary">Requester</Typography>
                       <Typography variant="body2" fontWeight={600}>{data.maskedCustomerName}</Typography>
                     </Box>
                     <Box>
-                      <Typography variant="caption" color="text.secondary">Service Category</Typography>
-                      <Typography variant="body2" fontWeight={600}>{data.serviceRequested}</Typography>
+                      <Typography variant="caption" color="text.secondary" display="block">Payment Status</Typography>
+                      <Chip
+                        size="small"
+                        sx={{ mt: 0.25 }}
+                        label={data.paymentStatus || 'Unpaid'}
+                        color={
+                          data.paymentStatus === 'Paid'
+                            ? 'success'
+                            : data.paymentStatus === 'Failed' || data.paymentStatus === 'Cancelled'
+                              ? 'error'
+                              : 'warning'
+                        }
+                      />
                     </Box>
                     <Box>
                       <Typography variant="caption" color="text.secondary">Submitted On</Typography>
                       <Typography variant="body2" fontWeight={600}>
                         {data.submissionDate ? new Date(data.submissionDate).toLocaleString() : 'N/A'}
-                      </Typography>
-                    </Box>
-                    <Box>
-                      <Typography variant="caption" color="text.secondary">Linked Work Order</Typography>
-                      <Typography variant="body2" fontWeight={600}>
-                        {data.workOrderNumber ? `${data.workOrderNumber} (${data.workOrderStatus})` : 'Pending Work Order'}
                       </Typography>
                     </Box>
                   </Box>
@@ -140,6 +174,7 @@ export const PublicTrackingPage: React.FC = () => {
                           return (
                             <Box
                               key={item.id || idx}
+                              onClick={() => setSelectedItem(item)}
                               sx={{
                                 p: 1.5,
                                 borderRadius: 1.5,
@@ -151,6 +186,9 @@ export const PublicTrackingPage: React.FC = () => {
                                 alignItems: 'center',
                                 flexWrap: 'wrap',
                                 gap: 1,
+                                cursor: 'pointer',
+                                transition: 'background-color 0.15s ease, border-color 0.15s ease',
+                                '&:hover': { bgcolor: 'action.hover', borderColor: 'primary.main' },
                               }}
                             >
                               <Box>
@@ -163,65 +201,58 @@ export const PublicTrackingPage: React.FC = () => {
                                   )}
                                 </Box>
                                 {item.categoryName && (
-                                  <Typography variant="caption" color="text.secondary">
+                                  <Typography variant="caption" color="text.secondary" display="block">
                                     {item.categoryName}
                                     {item.workOrderNumber ? ` • Work Order: ${item.workOrderNumber}` : ''}
                                   </Typography>
                                 )}
+                                <Typography variant="caption" color="primary" sx={{ fontWeight: 600 }}>
+                                  Click to view item details &amp; logs
+                                </Typography>
                               </Box>
-                              <Chip size="small" label={item.status} color="primary" variant="outlined" />
-                            </Box>
-                          );
-                        })}
-                      </Box>
-                    </>
-                  )}
-
-                  {data.relatedWorkOrders && data.relatedWorkOrders.length > 0 && (
-                    <>
-                      <Divider sx={{ my: 3 }} />
-                      <Typography variant="subtitle2" fontWeight={700} gutterBottom>
-                        Work Orders Under {data.requestNumber} ({data.relatedWorkOrders.length})
-                      </Typography>
-                      <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
-                        {data.relatedWorkOrders.map((wo) => {
-                          const isHighlighted = Boolean(
-                            (data.highlightedWorkOrderId && wo.id === data.highlightedWorkOrderId) ||
-                              (data.highlightedWorkOrderNumber &&
-                                wo.workOrderNumber === data.highlightedWorkOrderNumber),
-                          );
-                          return (
-                            <Box
-                              key={wo.id}
-                              sx={{
-                                p: 1.5,
-                                borderRadius: 1.5,
-                                border: isHighlighted ? '2px solid' : '1px solid',
-                                borderColor: isHighlighted ? 'primary.main' : 'divider',
-                                bgcolor: isHighlighted ? 'action.selected' : 'transparent',
-                                display: 'flex',
-                                justifyContent: 'space-between',
-                                alignItems: 'center',
-                                flexWrap: 'wrap',
-                                gap: 1,
-                              }}
-                            >
-                              <Box>
-                                <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
-                                  <Typography variant="body2" fontWeight={700}>
-                                    {wo.workOrderNumber} — {wo.title}
-                                  </Typography>
-                                  {isHighlighted && (
-                                    <Chip size="small" label="Scanned" color="primary" />
-                                  )}
-                                </Box>
-                                {wo.categoryName && (
-                                  <Typography variant="caption" color="text.secondary">
-                                    {wo.categoryName}
-                                  </Typography>
-                                )}
+                              <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, flexWrap: 'wrap' }}>
+                                {(() => {
+                                  const itemApproval = item.approvalStatus || data.approvalStatus || 'Pending';
+                                  const itemTag = item.approvalTag ?? (itemApproval === 'Approved' ? data.approvalTag : null);
+                                  return (
+                                    <>
+                                      <Chip
+                                        size="small"
+                                        label={`Approval: ${itemApproval}`}
+                                        color={
+                                          itemApproval === 'Approved'
+                                            ? 'success'
+                                            : itemApproval === 'Rejected'
+                                              ? 'error'
+                                              : 'warning'
+                                        }
+                                        variant="outlined"
+                                      />
+                                      {itemTag && (
+                                        <Chip size="small" label={itemTag} color="info" variant="outlined" />
+                                      )}
+                                    </>
+                                  );
+                                })()}
+                                <Chip
+                                  size="small"
+                                  icon={
+                                    <Box
+                                      component="span"
+                                      sx={{
+                                        width: 8,
+                                        height: 8,
+                                        borderRadius: '50%',
+                                        bgcolor: 'currentColor',
+                                        ml: 0.75,
+                                      }}
+                                    />
+                                  }
+                                  label={item.statusCategory ? `${item.status} (${item.statusCategory})` : item.status}
+                                  color={resolveStatusColor(item.status, item.statusCategory)}
+                                  variant="filled"
+                                />
                               </Box>
-                              <Chip size="small" label={wo.status} color={isHighlighted ? 'primary' : 'default'} variant="outlined" />
                             </Box>
                           );
                         })}
@@ -234,8 +265,8 @@ export const PublicTrackingPage: React.FC = () => {
                   <Typography variant="subtitle2" fontWeight={700} gutterBottom>
                     Progress Timeline
                   </Typography>
-                  <Stepper orientation="vertical" activeStep={data.timeline.length}>
-                    {data.timeline.map((step, i) => (
+                  <Stepper orientation="vertical" activeStep={(data.timeline ?? []).length}>
+                    {(data.timeline ?? []).map((step, i) => (
                       <Step key={i} completed>
                         <StepLabel>
                           <Typography variant="body2" fontWeight={600}>{step.status}</Typography>
@@ -259,6 +290,119 @@ export const PublicTrackingPage: React.FC = () => {
           </CardContent>
         </Card>
       </Box>
+
+      {/* Item Details & Logs Dialog */}
+      <Dialog open={Boolean(selectedItem)} onClose={() => setSelectedItem(null)} maxWidth="sm" fullWidth>
+        <DialogTitle sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
+          <span>{selectedItem?.title}</span>
+          {selectedItem && (
+            <Chip
+              size="small"
+              label={
+                selectedItem.statusCategory
+                  ? `${selectedItem.status} (${selectedItem.statusCategory})`
+                  : selectedItem.status
+              }
+              color={resolveStatusColor(selectedItem.status, selectedItem.statusCategory)}
+            />
+          )}
+        </DialogTitle>
+        {selectedItem && (
+          <DialogContent sx={{ display: 'flex', flexDirection: 'column', gap: 2, pt: '12px !important' }}>
+            <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr' }, gap: 1.5 }}>
+              {selectedItem.categoryName && (
+                <Box>
+                  <Typography variant="caption" color="text.secondary">Category</Typography>
+                  <Typography variant="body2" fontWeight={600}>{selectedItem.categoryName}</Typography>
+                </Box>
+              )}
+              {selectedItem.workOrderNumber && (
+                <Box>
+                  <Typography variant="caption" color="text.secondary">Work Order</Typography>
+                  <Typography variant="body2" fontWeight={600}>{selectedItem.workOrderNumber}</Typography>
+                </Box>
+              )}
+              {selectedItem.assetNameSnapshot && (
+                <Box>
+                  <Typography variant="caption" color="text.secondary">Asset / Item</Typography>
+                  <Typography variant="body2" fontWeight={600}>{selectedItem.assetNameSnapshot}</Typography>
+                </Box>
+              )}
+              {selectedItem.quantity !== undefined && (
+                <Box>
+                  <Typography variant="caption" color="text.secondary">Quantity</Typography>
+                  <Typography variant="body2" fontWeight={600}>{selectedItem.quantity}</Typography>
+                </Box>
+              )}
+              {selectedItem.targetCompletionDate && (
+                <Box>
+                  <Typography variant="caption" color="text.secondary">Target / Due Date</Typography>
+                  <Typography variant="body2" fontWeight={600}>{selectedItem.targetCompletionDate}</Typography>
+                </Box>
+              )}
+            </Box>
+
+            {selectedItem.description && (
+              <Box>
+                <Typography variant="caption" color="text.secondary">Description</Typography>
+                <Typography variant="body2">{selectedItem.description}</Typography>
+              </Box>
+            )}
+
+            <Box>
+              <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 0.5 }}>
+                <Typography variant="caption" color="text.secondary" fontWeight={700}>
+                  Completion Progress
+                </Typography>
+                <Typography variant="caption" fontWeight={700} color="primary">
+                  {selectedItem.progressPercent ?? 0}%
+                </Typography>
+              </Box>
+              <LinearProgress
+                variant="determinate"
+                value={Math.min(100, Math.max(0, selectedItem.progressPercent ?? 0))}
+                sx={{ height: 8, borderRadius: 4 }}
+              />
+            </Box>
+
+            <Divider />
+
+            <Typography variant="subtitle2" fontWeight={700}>
+              Item Activity &amp; Execution Logs ({selectedItem.logs?.length ?? 0})
+            </Typography>
+            <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1, maxHeight: 280, overflowY: 'auto' }}>
+              {(selectedItem.logs ?? []).map((log, idx) => (
+                <Box key={idx} sx={{ p: 1.25, borderRadius: 1.5, border: '1px solid', borderColor: 'divider' }}>
+                  <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 1 }}>
+                    <Typography variant="caption" fontWeight={700}>
+                      {log.action}
+                    </Typography>
+                    <Typography variant="caption" color="text.secondary">
+                      {log.timestamp ? new Date(log.timestamp).toLocaleString() : ''}
+                    </Typography>
+                  </Box>
+                  <Typography variant="caption" color="text.secondary" display="block">
+                    By {log.actorName}
+                  </Typography>
+                  {log.note && (
+                    <Typography variant="caption" display="block" sx={{ mt: 0.5 }}>
+                      {log.note}
+                    </Typography>
+                  )}
+                </Box>
+              ))}
+              {(!selectedItem.logs || selectedItem.logs.length === 0) && (
+                <Typography variant="caption" color="text.secondary">
+                  No activity logs recorded for this item yet.
+                </Typography>
+              )}
+            </Box>
+          </DialogContent>
+        )}
+        <DialogActions>
+          <Button onClick={() => setSelectedItem(null)}>Close</Button>
+        </DialogActions>
+      </Dialog>
     </Box>
   );
 };

@@ -153,6 +153,7 @@ export const PERMISSION_CATALOG: ModulePermissionDefinition[] = [
       { feature: 'appearance', label: 'Appearance & Themes', actions: ['View', 'Edit', 'Manage'] },
       { feature: 'notifications', label: 'Notification Settings', actions: ['View', 'Edit', 'Manage'] },
       { feature: 'monitoring', label: 'System Monitoring', actions: ['View', 'Manage'] },
+      { feature: 'operational_reset', label: 'Operational Data Reset (Super Admin Default)', actions: ['Manage'] },
     ],
   },
   {

@@ -29,22 +29,25 @@ import {
   regenerateReceiptForRecord,
   settleServiceCounterPayment,
 } from '@/services/operations/workService';
-import { PaymentMethod, ServiceCounterTransaction, WorkRequestCategory } from '@/types/work';
+import { Asset, PaymentMethod, ServiceCounterTransaction, WorkRequestCategory } from '@/types/work';
 import { DynamicFieldDefinition, DynamicFormVersion } from '@/types/dynamicFields';
 import { DynamicFormRenderer } from '@/components/forms/DynamicFormRenderer';
 import { MaskedPhoneField } from '@/components/forms/MaskedPhoneField';
 import { EmailField } from '@/components/forms/EmailField';
 import { MoneyField } from '@/components/forms/MoneyField';
+import { SearchableSelect } from '@/components/forms/SearchableSelect';
 import { HalfA4ReceiptDialog, ReceiptViewData } from '@/components/dialogs/HalfA4ReceiptDialog';
 import { useAuthStore } from '@/stores/authStore';
 import { useUiStore } from '@/stores/uiStore';
 import { formatMoney } from '@/utils/currency';
+import { getTerminology } from '@/utils/terminology';
 
 export const ServiceCounterPage: React.FC = () => {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const { profile, hasPermission } = useAuthStore();
   const { businessProfile } = useUiStore();
+  const { assetSingular, assetPlural, workCategorySingular } = getTerminology(businessProfile);
   const canConfigFields =
     hasPermission('workflow_management', 'configure_fields', 'Manage') ||
     hasPermission('workflow_management', 'configure_fields', 'Edit') ||
@@ -69,9 +72,13 @@ export const ServiceCounterPage: React.FC = () => {
     contactNumber: '',
     emailAddress: '',
     customerReferenceNumber: '',
+    pickupDate: '',
+    requestTitle: '',
     serviceItems: [
       {
         id: crypto.randomUUID(),
+        assetId: '',
+        assetNameSnapshot: '',
         categoryId: defaultCategoryId,
         title: '',
         description: '',
@@ -96,6 +103,22 @@ export const ServiceCounterPage: React.FC = () => {
       return snap.docs.map((d) => ({ id: d.id, ...d.data() }) as WorkRequestCategory);
     },
   });
+
+  const { data: assets = [] } = useQuery({
+    queryKey: ['service-counter-assets'],
+    queryFn: async () => {
+      const snap = await getDocs(query(collection(db, 'assets'), limit(500)));
+      return snap.docs
+        .map((d) => ({ id: d.id, ...d.data() }) as Asset)
+        .filter((a) => a.status !== 'Deactivated' && a.status !== 'Disposed');
+    },
+  });
+
+  const getAssetsForCategory = (categoryId: string): Asset[] => {
+    const cat = categories.find((c) => c.id === categoryId);
+    const allowed = new Set(cat?.assetIds ?? []);
+    return assets.filter((a) => allowed.has(a.id) || a.categoryId === categoryId);
+  };
 
   const { data: fieldDefs = [] } = useQuery({
     queryKey: ['dynamic-fields'],
@@ -177,13 +200,18 @@ export const ServiceCounterPage: React.FC = () => {
   };
 
   const addServiceItem = () => {
+    const defaultCat = categories.find((c) => c.isActive) ?? categories[0];
+    const catAssets = getAssetsForCategory(defaultCat?.id ?? '');
+    const defaultAsset = catAssets[0];
     setForm((prev) => ({
       ...prev,
       serviceItems: [
         ...prev.serviceItems,
         {
           id: crypto.randomUUID(),
-          categoryId: categories[0]?.id || '',
+          assetId: defaultAsset?.id ?? '',
+          assetNameSnapshot: defaultAsset ? `${defaultAsset.assetTag} — ${defaultAsset.name}` : '',
+          categoryId: defaultCat?.id || '',
           title: '',
           description: '',
           quantity: 1,
@@ -253,10 +281,15 @@ export const ServiceCounterPage: React.FC = () => {
     setSubmitting(true);
     try {
       const normalizedItems = form.serviceItems.map((it) => {
-        const catId = it.categoryId || categories[0]?.id || '';
+        const catId = it.categoryId || categories.find((c) => c.isActive)?.id || categories[0]?.id || '';
+        const catAssets = getAssetsForCategory(catId);
+        const assetId = it.assetId && catAssets.some((a) => a.id === it.assetId) ? it.assetId : catAssets[0]?.id || '';
+        const assetObj = catAssets.find((a) => a.id === assetId);
         const catName = categories.find((c) => c.id === catId)?.name || 'General Service';
         return {
           ...it,
+          assetId,
+          assetNameSnapshot: assetObj ? `${assetObj.assetTag} — ${assetObj.name}` : it.assetNameSnapshot || '',
           categoryId: catId,
           title: it.title.trim() || catName,
           description: it.description.trim() || 'Service Counter Intake',
@@ -270,8 +303,9 @@ export const ServiceCounterPage: React.FC = () => {
           companyName: form.companyName,
           contactNumber: form.contactNumber,
           emailAddress: form.emailAddress,
+          pickupDate: form.pickupDate || undefined,
           categoryId: firstItem.categoryId,
-          title: firstItem.title,
+          title: form.requestTitle.trim() || firstItem.title,
           description: firstItem.description,
           dynamicData: firstItem.dynamicData,
           serviceItems: normalizedItems,
@@ -393,6 +427,13 @@ export const ServiceCounterPage: React.FC = () => {
                     onChange={(e) => setForm({ ...form, customerReferenceNumber: e.target.value })}
                   />
                 )}
+                <TextField
+                  label="Pick-up Date"
+                  type="date"
+                  InputLabelProps={{ shrink: true }}
+                  value={form.pickupDate}
+                  onChange={(e) => setForm({ ...form, pickupDate: e.target.value })}
+                />
               </Box>
 
               <Divider />
@@ -400,6 +441,14 @@ export const ServiceCounterPage: React.FC = () => {
               <Typography variant="h6" fontWeight={700}>
                 2. Service Request Details (Shared Form Config)
               </Typography>
+
+              <TextField
+                label="Title"
+                placeholder="Overall service / request title (e.g. Walk-in Repair)"
+                value={form.requestTitle}
+                onChange={(e) => setForm({ ...form, requestTitle: e.target.value })}
+                fullWidth
+              />
 
               {form.serviceItems.map((item, idx) => (
                 <Box
@@ -417,64 +466,97 @@ export const ServiceCounterPage: React.FC = () => {
                     )}
                   </Box>
 
-                  {(scFields.showServiceCategory || scFields.showItemQuantity || scFields.showItemFee) && (
-                    <Box
-                      sx={{
-                        display: 'grid',
-                        gridTemplateColumns: {
-                          xs: '1fr',
-                          sm:
-                            scFields.showServiceCategory && scFields.showItemQuantity && scFields.showItemFee
-                              ? '2fr 1fr 1fr'
-                              : scFields.showServiceCategory && (scFields.showItemQuantity || scFields.showItemFee)
-                                ? '2fr 1fr'
-                                : scFields.showItemQuantity && scFields.showItemFee
-                                  ? '1fr 1fr'
-                                  : '1fr',
-                        },
-                        gap: 2,
-                      }}
-                    >
-                      {scFields.showServiceCategory && (
-                        <TextField
-                          select
-                          label="Service Category"
-                          value={item.categoryId || categories[0]?.id || ''}
-                          onChange={(e) => updateServiceItem(item.id, { categoryId: e.target.value })}
-                          required
-                        >
-                          {categories
-                            .filter((c) => c.isActive)
-                            .map((c) => (
-                              <MenuItem key={c.id} value={c.id}>
-                                {c.name}
-                              </MenuItem>
-                            ))}
-                        </TextField>
-                      )}
-                      {scFields.showItemQuantity && (
-                        <TextField
-                          label="Quantity"
-                          type="number"
-                          inputProps={{ min: 1, step: 1 }}
-                          value={item.quantity}
-                          onChange={(e) =>
-                            updateServiceItem(item.id, {
-                              quantity: Math.max(1, Math.floor(Number(e.target.value) || 1)),
-                            })
-                          }
-                          required
-                        />
-                      )}
-                      {scFields.showItemFee && (
-                        <MoneyField
-                          label="Item Fee"
-                          value={item.serviceFee}
-                          onChange={(val) => updateServiceItem(item.id, { serviceFee: val })}
-                        />
-                      )}
-                    </Box>
-                  )}
+                  {(scFields.showServiceCategory || scFields.showItemQuantity || scFields.showItemFee) && (() => {
+                    const effectiveCatId = item.categoryId || categories.find((c) => c.isActive)?.id || '';
+                    const catAssets = getAssetsForCategory(effectiveCatId);
+                    const effectiveAssetId =
+                      item.assetId && catAssets.some((a) => a.id === item.assetId)
+                        ? item.assetId
+                        : catAssets[0]?.id || '';
+                    return (
+                      <Box
+                        sx={{
+                          display: 'grid',
+                          gridTemplateColumns: {
+                            xs: '1fr',
+                            sm: scFields.showServiceCategory ? '1fr 1fr' : '1fr',
+                          },
+                          gap: 2,
+                        }}
+                      >
+                        {scFields.showServiceCategory && (
+                          <>
+                            <SearchableSelect
+                              label={workCategorySingular}
+                              value={effectiveCatId}
+                              options={categories
+                                .filter((c) => c.isActive)
+                                .map((c) => ({
+                                  id: c.id,
+                                  label: c.name,
+                                  secondary: c.description || undefined,
+                                }))}
+                              onChange={(nextCatId) => {
+                                const nextAssets = getAssetsForCategory(nextCatId);
+                                const firstA = nextAssets[0];
+                                updateServiceItem(item.id, {
+                                  categoryId: nextCatId,
+                                  assetId: firstA?.id ?? '',
+                                  assetNameSnapshot: firstA ? `${firstA.assetTag} — ${firstA.name}` : '',
+                                });
+                              }}
+                              required
+                            />
+
+                            <SearchableSelect
+                              label={assetSingular}
+                              value={effectiveAssetId}
+                              options={catAssets.map((a) => ({
+                                id: a.id,
+                                label: `${a.assetTag} — ${a.name}`,
+                                secondary: [a.locationName, a.serialNumber].filter(Boolean).join(' • ') || undefined,
+                              }))}
+                              onChange={(nextAssetId) => {
+                                const assetObj = catAssets.find((a) => a.id === nextAssetId);
+                                updateServiceItem(item.id, {
+                                  categoryId: effectiveCatId,
+                                  assetId: nextAssetId,
+                                  assetNameSnapshot: assetObj ? `${assetObj.assetTag} — ${assetObj.name}` : '',
+                                });
+                              }}
+                              disabled={catAssets.length === 0}
+                              helperText={
+                                catAssets.length === 0
+                                  ? `No ${assetPlural.toLowerCase()} assigned to this ${workCategorySingular}`
+                                  : undefined
+                              }
+                            />
+                          </>
+                        )}
+                        {scFields.showItemQuantity && (
+                          <TextField
+                            label="Quantity"
+                            type="number"
+                            inputProps={{ min: 1, step: 1 }}
+                            value={item.quantity}
+                            onChange={(e) =>
+                              updateServiceItem(item.id, {
+                                quantity: Math.max(1, Math.floor(Number(e.target.value) || 1)),
+                              })
+                            }
+                            required
+                          />
+                        )}
+                        {scFields.showItemFee && (
+                          <MoneyField
+                            label="Item Fee"
+                            value={item.serviceFee}
+                            onChange={(val) => updateServiceItem(item.id, { serviceFee: val })}
+                          />
+                        )}
+                      </Box>
+                    );
+                  })()}
 
                   {scFields.showServiceSummary && (
                     <TextField
@@ -505,11 +587,9 @@ export const ServiceCounterPage: React.FC = () => {
               ))}
 
               {scFields.allowMultipleServiceItems && (
-                <Box sx={{ display: 'flex', justifyContent: 'flex-end' }}>
-                  <Button variant="outlined" startIcon={<Add />} onClick={addServiceItem}>
-                    Add Service Item
-                  </Button>
-                </Box>
+                <Button variant="outlined" fullWidth startIcon={<Add />} onClick={addServiceItem}>
+                  Add Service Item
+                </Button>
               )}
 
               <Divider />

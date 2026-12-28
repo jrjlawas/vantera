@@ -1,6 +1,5 @@
 import React, { useState } from 'react';
 import {
-  Alert,
   Box,
   Button,
   Card,
@@ -10,8 +9,8 @@ import {
   DialogActions,
   DialogContent,
   DialogTitle,
+  FormControlLabel,
   IconButton,
-  MenuItem,
   Switch,
   TextField,
   Tooltip,
@@ -23,18 +22,23 @@ import { collection, doc, getDocs, setDoc, updateDoc } from 'firebase/firestore'
 import { db } from '@/services/firebase/config';
 import { recordAuditLog } from '@/services/operations/auditService';
 import { useAuthStore } from '@/stores/authStore';
+import { useUiStore } from '@/stores/uiStore';
+import { getTerminology } from '@/utils/terminology';
 import { WorkRequestCategory } from '@/types/work';
 
 export const WorkCategoriesPage: React.FC = () => {
   const queryClient = useQueryClient();
   const { profile, hasPermission } = useAuthStore();
+  const { businessProfile } = useUiStore();
+  const { workCategorySingular, workCategoryPlural } = getTerminology(businessProfile);
   const canManage = hasPermission('work_requests', 'categories', 'Manage');
 
   const [open, setOpen] = useState(false);
   const [editingCategory, setEditingCategory] = useState<WorkRequestCategory | null>(null);
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
-  const [policy, setPolicy] = useState<WorkRequestCategory['workOrderPolicy']>('Manual');
+  const [allowDirectWorkRequest, setAllowDirectWorkRequest] = useState(true);
+  const [allowDirectWorkOrder, setAllowDirectWorkOrder] = useState(true);
   const [saving, setSaving] = useState(false);
 
   const { data: categories = [] } = useQuery({
@@ -49,7 +53,8 @@ export const WorkCategoriesPage: React.FC = () => {
     setEditingCategory(null);
     setName('');
     setDescription('');
-    setPolicy('Manual');
+    setAllowDirectWorkRequest(true);
+    setAllowDirectWorkOrder(true);
     setOpen(true);
   };
 
@@ -57,7 +62,13 @@ export const WorkCategoriesPage: React.FC = () => {
     setEditingCategory(cat);
     setName(cat.name);
     setDescription(cat.description ?? '');
-    setPolicy(cat.workOrderPolicy);
+    setAllowDirectWorkRequest(cat.allowDirectWorkRequest ?? true);
+    setAllowDirectWorkOrder(
+      cat.allowDirectWorkOrder ??
+        (cat.workOrderPolicy === 'DirectCreation' ||
+          cat.workOrderPolicy === 'Manual' ||
+          cat.workOrderPolicy === 'AutomaticAfterApproval'),
+    );
     setOpen(true);
   };
 
@@ -65,11 +76,14 @@ export const WorkCategoriesPage: React.FC = () => {
     if (!name.trim()) return;
     setSaving(true);
     try {
+      const resolvedPolicy: WorkRequestCategory['workOrderPolicy'] = allowDirectWorkOrder ? 'DirectCreation' : 'Manual';
       if (editingCategory) {
         await updateDoc(doc(db, 'workRequestCategories', editingCategory.id), {
           name: name.trim(),
           description: description.trim(),
-          workOrderPolicy: policy,
+          workOrderPolicy: resolvedPolicy,
+          allowDirectWorkRequest,
+          allowDirectWorkOrder,
         });
         if (profile) {
           await recordAuditLog({
@@ -80,13 +94,19 @@ export const WorkCategoriesPage: React.FC = () => {
             feature: 'Categories',
             targetRecordId: editingCategory.id,
             targetDisplayName: name.trim(),
-            description: `Updated category "${name.trim()}" (policy: ${policy})`,
+            description: `Updated category "${name.trim()}" (Direct WR: ${allowDirectWorkRequest}, Direct WO: ${allowDirectWorkOrder})`,
             previousValues: {
               name: editingCategory.name,
               description: editingCategory.description,
-              workOrderPolicy: editingCategory.workOrderPolicy,
+              allowDirectWorkRequest: editingCategory.allowDirectWorkRequest ?? true,
+              allowDirectWorkOrder: editingCategory.allowDirectWorkOrder ?? true,
             },
-            newValues: { name: name.trim(), description: description.trim(), workOrderPolicy: policy },
+            newValues: {
+              name: name.trim(),
+              description: description.trim(),
+              allowDirectWorkRequest,
+              allowDirectWorkOrder,
+            },
           });
         }
       } else {
@@ -95,7 +115,10 @@ export const WorkCategoriesPage: React.FC = () => {
           id: ref.id,
           name: name.trim(),
           description: description.trim(),
-          workOrderPolicy: policy,
+          workOrderPolicy: resolvedPolicy,
+          allowDirectWorkRequest,
+          allowDirectWorkOrder,
+          assetIds: [],
           isActive: true,
           subcategories: [],
         });
@@ -108,7 +131,7 @@ export const WorkCategoriesPage: React.FC = () => {
             feature: 'Categories',
             targetRecordId: ref.id,
             targetDisplayName: name.trim(),
-            description: `Created category "${name.trim()}" (policy: ${policy})`,
+            description: `Created category "${name.trim()}" (Direct WR: ${allowDirectWorkRequest}, Direct WO: ${allowDirectWorkOrder})`,
           });
         }
       }
@@ -146,41 +169,18 @@ export const WorkCategoriesPage: React.FC = () => {
       <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
         <Box>
           <Typography variant="h5" fontWeight={700}>
-            Work Categories &amp; Policies
+            {workCategoryPlural} &amp; Policies
           </Typography>
           <Typography variant="body2" color="text.secondary">
-            Configure service categories and Work Order creation policies.
+            Configure {workCategoryPlural.toLowerCase()} and Work Order creation policies.
           </Typography>
         </Box>
         {canManage && (
           <Button variant="contained" startIcon={<Add />} onClick={openCreate}>
-            Add Category
+            Add {workCategorySingular}
           </Button>
         )}
       </Box>
-
-      <Alert severity="info" variant="outlined">
-        <Typography variant="subtitle2" fontWeight={700} gutterBottom>
-          Work Order Creation Policy Guide
-        </Typography>
-        <Box component="ul" sx={{ m: 0, pl: 2.5, display: 'flex', flexDirection: 'column', gap: 0.5 }}>
-          <li>
-            <Typography variant="body2">
-              <strong>Manual Conversion:</strong> Work Requests must be approved first, and an authorized user manually converts them into Work Order(s).
-            </Typography>
-          </li>
-          <li>
-            <Typography variant="body2">
-              <strong>Automatic After Approval:</strong> Once a Work Request is approved, its linked Work Order(s) are automatically eligible/created without manual conversion.
-            </Typography>
-          </li>
-          <li>
-            <Typography variant="body2">
-              <strong>Direct Creation Allowed:</strong> Authorized personnel can create Work Orders directly from the Work Orders page without an incoming Work Request.
-            </Typography>
-          </li>
-        </Box>
-      </Alert>
 
       <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: 'repeat(3, 1fr)' }, gap: 2 }}>
         {categories.map((c) => (
@@ -213,16 +213,55 @@ export const WorkCategoriesPage: React.FC = () => {
               <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
                 {c.description || 'No description'}
               </Typography>
-              <Chip size="small" label={`WO Policy: ${c.workOrderPolicy}`} variant="outlined" />
+              <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.75 }}>
+                <Chip
+                  size="small"
+                  icon={
+                    <Box
+                      component="span"
+                      sx={{
+                        width: 8,
+                        height: 8,
+                        borderRadius: '50%',
+                        bgcolor: (c.allowDirectWorkRequest ?? true) ? 'success.contrastText' : 'error.main',
+                        ml: 0.75,
+                      }}
+                    />
+                  }
+                  label={`Direct Request: ${(c.allowDirectWorkRequest ?? true) ? 'Enabled' : 'Disabled'}`}
+                  color={(c.allowDirectWorkRequest ?? true) ? 'success' : 'error'}
+                  variant={(c.allowDirectWorkRequest ?? true) ? 'filled' : 'outlined'}
+                />
+                <Chip
+                  size="small"
+                  icon={
+                    <Box
+                      component="span"
+                      sx={{
+                        width: 8,
+                        height: 8,
+                        borderRadius: '50%',
+                        bgcolor: (c.allowDirectWorkOrder ?? true) ? 'success.contrastText' : 'error.main',
+                        ml: 0.75,
+                      }}
+                    />
+                  }
+                  label={`Direct Work Order: ${(c.allowDirectWorkOrder ?? true) ? 'Enabled' : 'Disabled'}`}
+                  color={(c.allowDirectWorkOrder ?? true) ? 'success' : 'error'}
+                  variant={(c.allowDirectWorkOrder ?? true) ? 'filled' : 'outlined'}
+                />
+              </Box>
             </CardContent>
           </Card>
         ))}
       </Box>
 
       <Dialog open={open} onClose={() => setOpen(false)} maxWidth="xs" fullWidth>
-        <DialogTitle>{editingCategory ? `Edit Category: ${editingCategory.name}` : 'New Work Category'}</DialogTitle>
+        <DialogTitle>
+          {editingCategory ? `Edit ${workCategorySingular}: ${editingCategory.name}` : `New ${workCategorySingular}`}
+        </DialogTitle>
         <DialogContent sx={{ display: 'flex', flexDirection: 'column', gap: 2, pt: '12px !important' }}>
-          <TextField label="Category Name" value={name} onChange={(e) => setName(e.target.value)} required />
+          <TextField label={`${workCategorySingular} Name`} value={name} onChange={(e) => setName(e.target.value)} required />
           <TextField
             label="Description"
             value={description}
@@ -230,23 +269,24 @@ export const WorkCategoriesPage: React.FC = () => {
             multiline
             rows={2}
           />
-          <TextField
-            select
-            label="Work Order Creation Policy"
-            value={policy}
-            onChange={(e) => setPolicy(e.target.value as WorkRequestCategory['workOrderPolicy'])}
-            helperText={
-              policy === 'Manual'
-                ? 'Requires approval first, then manual conversion to a Work Order.'
-                : policy === 'AutomaticAfterApproval'
-                  ? 'Automatically creates Work Order(s) as soon as the Work Request is approved.'
-                  : 'Allows creating Work Orders directly without a prior Work Request.'
+          <FormControlLabel
+            control={
+              <Switch
+                checked={allowDirectWorkRequest}
+                onChange={(e) => setAllowDirectWorkRequest(e.target.checked)}
+              />
             }
-          >
-            <MenuItem value="Manual">Manual Conversion</MenuItem>
-            <MenuItem value="AutomaticAfterApproval">Automatic After Approval</MenuItem>
-            <MenuItem value="DirectCreation">Direct Creation Allowed</MenuItem>
-          </TextField>
+            label="Enable Direct Work Request Creation"
+          />
+          <FormControlLabel
+            control={
+              <Switch
+                checked={allowDirectWorkOrder}
+                onChange={(e) => setAllowDirectWorkOrder(e.target.checked)}
+              />
+            }
+            label="Enable Direct Work Order Creation"
+          />
         </DialogContent>
         <DialogActions>
           <Button onClick={() => setOpen(false)} disabled={saving}>

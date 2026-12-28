@@ -31,16 +31,21 @@ import {
 } from '@/services/operations/workService';
 import { HalfA4ReceiptDialog, ReceiptViewData } from '@/components/dialogs/HalfA4ReceiptDialog';
 import { LoadingOverlay } from '@/components/feedback/LoadingOverlay';
-import { PriorityLevel, WorkRequest, WorkRequestCategory } from '@/types/work';
+import { Asset, PriorityLevel, WorkRequest, WorkRequestCategory } from '@/types/work';
 import { DynamicFieldDefinition, DynamicFormVersion } from '@/types/dynamicFields';
 import { DynamicFormRenderer } from '@/components/forms/DynamicFormRenderer';
 import { MoneyField } from '@/components/forms/MoneyField';
+import { SearchableSelect } from '@/components/forms/SearchableSelect';
 import { useAuthStore } from '@/stores/authStore';
+import { useUiStore } from '@/stores/uiStore';
+import { getTerminology } from '@/utils/terminology';
 
 export const WorkRequestsPage: React.FC = () => {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const { profile, hasPermission } = useAuthStore();
+  const { businessProfile } = useUiStore();
+  const { assetSingular, assetPlural, workCategorySingular } = getTerminology(businessProfile);
   const canCreate = hasPermission('work_requests', 'requests', 'Create');
   const canApprove = hasPermission('work_requests', 'requests', 'Approve');
   const canCreateWo = hasPermission('work_orders', 'orders', 'Create');
@@ -59,13 +64,17 @@ export const WorkRequestsPage: React.FC = () => {
 
   const [form, setForm] = useState({
     priority: 'Medium' as PriorityLevel,
+    dueDate: '',
     location: { building: '', floor: '', room: '' } as { building?: string; floor?: string; room?: string; notes?: string },
     serviceItems: [
       {
         id: crypto.randomUUID(),
+        assetId: '',
+        assetNameSnapshot: '',
         categoryId: '',
         title: '',
         description: '',
+        quantity: 1,
         estimatedCost: 0,
         dynamicData: {} as Record<string, unknown>,
       },
@@ -87,6 +96,22 @@ export const WorkRequestsPage: React.FC = () => {
       return snap.docs.map((d) => ({ id: d.id, ...d.data() }) as WorkRequestCategory);
     },
   });
+
+  const { data: assets = [] } = useQuery({
+    queryKey: ['work-request-assets'],
+    queryFn: async () => {
+      const snap = await getDocs(query(collection(db, 'assets'), limit(500)));
+      return snap.docs
+        .map((d) => ({ id: d.id, ...d.data() }) as Asset)
+        .filter((a) => a.status !== 'Deactivated' && a.status !== 'Disposed');
+    },
+  });
+
+  const getAssetsForCategory = (categoryId: string): Asset[] => {
+    const cat = categories.find((c) => c.id === categoryId);
+    const allowed = new Set(cat?.assetIds ?? []);
+    return assets.filter((a) => allowed.has(a.id) || a.categoryId === categoryId);
+  };
 
   const { data: fieldDefs = [] } = useQuery({
     queryKey: ['dynamic-fields'],
@@ -129,15 +154,21 @@ export const WorkRequestsPage: React.FC = () => {
   };
 
   const addServiceItem = () => {
+    const defaultCat = categories.find((c) => c.isActive) ?? categories[0];
+    const catAssets = getAssetsForCategory(defaultCat?.id ?? '');
+    const defaultAsset = catAssets[0];
     setForm((prev) => ({
       ...prev,
       serviceItems: [
         ...prev.serviceItems,
         {
           id: crypto.randomUUID(),
-          categoryId: categories[0]?.id ?? '',
+          assetId: defaultAsset?.id ?? '',
+          assetNameSnapshot: defaultAsset ? `${defaultAsset.assetTag} — ${defaultAsset.name}` : '',
+          categoryId: defaultCat?.id ?? '',
           title: '',
           description: '',
+          quantity: 1,
           estimatedCost: 0,
           dynamicData: {},
         },
@@ -157,18 +188,32 @@ export const WorkRequestsPage: React.FC = () => {
     setError(null);
     setSubmitting(true);
     try {
-      const normalizedItems = form.serviceItems.map((it) => ({
-        ...it,
-        categoryId: it.categoryId || categories[0]?.id || '',
-      }));
+      const normalizedItems = form.serviceItems.map((it) => {
+        const catId = it.categoryId || categories.find((c) => c.isActive)?.id || categories[0]?.id || '';
+        const catAssets = getAssetsForCategory(catId);
+        const assetId = it.assetId && catAssets.some((a) => a.id === it.assetId) ? it.assetId : catAssets[0]?.id || '';
+        const assetObj = catAssets.find((a) => a.id === assetId);
+        return {
+          ...it,
+          categoryId: catId,
+          assetId,
+          assetNameSnapshot: assetObj ? `${assetObj.assetTag} — ${assetObj.name}` : it.assetNameSnapshot || '',
+        };
+      });
       const first = normalizedItems[0];
       await submitWorkRequest(
         {
           title: first.title,
           description: first.description,
           categoryId: first.categoryId,
+          assetId: first.assetId || undefined,
+          assetNameSnapshot: first.assetNameSnapshot || undefined,
           priority: form.priority,
-          estimatedCost: normalizedItems.reduce((s, i) => s + Number(i.estimatedCost || 0), 0),
+          dueDate: form.dueDate || undefined,
+          estimatedCost: normalizedItems.reduce(
+            (s, i) => s + Number(i.estimatedCost || 0) * Math.max(1, Number(i.quantity || 1)),
+            0,
+          ),
           dynamicData: first.dynamicData,
           serviceItems: normalizedItems,
           location: form.location,
@@ -177,15 +222,21 @@ export const WorkRequestsPage: React.FC = () => {
       );
       await queryClient.invalidateQueries({ queryKey: ['work-requests'] });
       setCreateOpen(false);
+      const resetCat = categories.find((c) => c.isActive) ?? categories[0];
+      const resetAsset = getAssetsForCategory(resetCat?.id ?? '')[0];
       setForm({
         priority: 'Medium',
+        dueDate: '',
         location: { building: '', floor: '', room: '' },
         serviceItems: [
           {
             id: crypto.randomUUID(),
-            categoryId: categories[0]?.id ?? '',
+            assetId: resetAsset?.id ?? '',
+            assetNameSnapshot: resetAsset ? `${resetAsset.assetTag} — ${resetAsset.name}` : '',
+            categoryId: resetCat?.id ?? '',
             title: '',
             description: '',
+            quantity: 1,
             estimatedCost: 0,
             dynamicData: {},
           },
@@ -294,10 +345,20 @@ export const WorkRequestsPage: React.FC = () => {
               variant="contained"
               startIcon={<Add />}
               onClick={() => {
+                const defaultCat = categories.find((c) => c.isActive) ?? categories[0];
+                const defaultAsset = getAssetsForCategory(defaultCat?.id ?? '')[0];
                 setForm((f) => ({
                   ...f,
                   serviceItems: f.serviceItems.map((it, i) =>
-                    i === 0 ? { ...it, categoryId: it.categoryId || categories[0]?.id || '' } : it,
+                    i === 0
+                      ? {
+                          ...it,
+                          categoryId: it.categoryId || defaultCat?.id || '',
+                          assetId: it.assetId || defaultAsset?.id || '',
+                          assetNameSnapshot:
+                            it.assetNameSnapshot || (defaultAsset ? `${defaultAsset.assetTag} — ${defaultAsset.name}` : ''),
+                        }
+                      : it,
                   ),
                 }));
                 setCreateOpen(true);
@@ -323,27 +384,30 @@ export const WorkRequestsPage: React.FC = () => {
       </Card>
 
       <Dialog open={createOpen} onClose={() => setCreateOpen(false)} maxWidth="md" fullWidth>
-        <DialogTitle sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-          <span>Submit Work Request</span>
-          <Button size="small" variant="outlined" startIcon={<Add />} onClick={addServiceItem}>
-            Add Service Item
-          </Button>
-        </DialogTitle>
+        <DialogTitle>Submit Work Request</DialogTitle>
         <DialogContent sx={{ display: 'flex', flexDirection: 'column', gap: 2, pt: '12px !important' }}>
           {error && <Alert severity="error">{error}</Alert>}
-          <TextField
-            select
-            label="Overall Priority"
-            value={form.priority}
-            onChange={(e) => setForm({ ...form, priority: e.target.value as PriorityLevel })}
-            sx={{ maxWidth: 240 }}
-          >
-            {(['Low', 'Medium', 'High', 'Critical'] as PriorityLevel[]).map((p) => (
-              <MenuItem key={p} value={p}>
-                {p}
-              </MenuItem>
-            ))}
-          </TextField>
+          <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr' }, gap: 2, maxWidth: 480 }}>
+            <TextField
+              select
+              label="Overall Priority"
+              value={form.priority}
+              onChange={(e) => setForm({ ...form, priority: e.target.value as PriorityLevel })}
+            >
+              {(['Low', 'Medium', 'High', 'Critical'] as PriorityLevel[]).map((p) => (
+                <MenuItem key={p} value={p}>
+                  {p}
+                </MenuItem>
+              ))}
+            </TextField>
+            <TextField
+              label="Due Date"
+              type="date"
+              InputLabelProps={{ shrink: true }}
+              value={form.dueDate}
+              onChange={(e) => setForm({ ...form, dueDate: e.target.value })}
+            />
+          </Box>
 
           {form.serviceItems.map((item, idx) => (
             <Box
@@ -368,21 +432,75 @@ export const WorkRequestsPage: React.FC = () => {
                 fullWidth
               />
               <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr' }, gap: 2 }}>
-                <TextField
-                  select
-                  label="Category"
-                  value={item.categoryId || categories[0]?.id || ''}
-                  onChange={(e) => updateServiceItem(item.id, { categoryId: e.target.value })}
+                <SearchableSelect
+                  label={workCategorySingular}
+                  value={item.categoryId || categories.find((c) => c.isActive && (c.allowDirectWorkRequest ?? true))?.id || ''}
+                  options={categories
+                    .filter((c) => c.isActive && (c.allowDirectWorkRequest ?? true))
+                    .map((c) => ({
+                      id: c.id,
+                      label: c.name,
+                      secondary: c.description || undefined,
+                    }))}
+                  onChange={(nextCatId) => {
+                    const catAssets = getAssetsForCategory(nextCatId);
+                    const firstA = catAssets[0];
+                    updateServiceItem(item.id, {
+                      categoryId: nextCatId,
+                      assetId: firstA?.id ?? '',
+                      assetNameSnapshot: firstA ? `${firstA.assetTag} — ${firstA.name}` : '',
+                    });
+                  }}
                   required
-                >
-                  {categories
-                    .filter((c) => c.isActive)
-                    .map((c) => (
-                      <MenuItem key={c.id} value={c.id}>
-                        {c.name}
-                      </MenuItem>
-                    ))}
-                </TextField>
+                />
+
+                {(() => {
+                  const catId = item.categoryId || categories.find((c) => c.isActive)?.id || '';
+                  const catAssets = getAssetsForCategory(catId);
+                  const effectiveAssetId =
+                    item.assetId && catAssets.some((a) => a.id === item.assetId)
+                      ? item.assetId
+                      : catAssets[0]?.id || '';
+                  return (
+                    <SearchableSelect
+                      label={assetSingular}
+                      value={effectiveAssetId}
+                      options={catAssets.map((a) => ({
+                        id: a.id,
+                        label: `${a.assetTag} — ${a.name}`,
+                        secondary: [a.locationName, a.serialNumber].filter(Boolean).join(' • ') || undefined,
+                      }))}
+                      onChange={(selectedAssetId) => {
+                        const assetObj = catAssets.find((a) => a.id === selectedAssetId);
+                        updateServiceItem(item.id, {
+                          categoryId: catId,
+                          assetId: selectedAssetId,
+                          assetNameSnapshot: assetObj ? `${assetObj.assetTag} — ${assetObj.name}` : '',
+                        });
+                      }}
+                      disabled={catAssets.length === 0}
+                      helperText={
+                        catAssets.length === 0
+                          ? `No ${assetPlural.toLowerCase()} assigned to this ${workCategorySingular}`
+                          : undefined
+                      }
+                    />
+                  );
+                })()}
+              </Box>
+              <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr' }, gap: 2 }}>
+                <TextField
+                  label="Quantity"
+                  type="number"
+                  inputProps={{ min: 1, step: 1 }}
+                  value={item.quantity}
+                  onChange={(e) =>
+                    updateServiceItem(item.id, {
+                      quantity: Math.max(1, Math.floor(Number(e.target.value) || 1)),
+                    })
+                  }
+                  required
+                />
                 {(wrFormConfig?.showEstimatedCost ?? true) && (
                   <MoneyField
                     label="Estimated Cost"
@@ -410,6 +528,9 @@ export const WorkRequestsPage: React.FC = () => {
               />
             </Box>
           ))}
+          <Button variant="outlined" fullWidth startIcon={<Add />} onClick={addServiceItem}>
+            Add Service Item
+          </Button>
         </DialogContent>
         <DialogActions>
           <Button onClick={() => setCreateOpen(false)}>Cancel</Button>

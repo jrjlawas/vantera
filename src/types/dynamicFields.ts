@@ -108,9 +108,27 @@ export interface ServiceCounterFieldConfig {
   allowOnlinePayment: boolean;
 }
 
+export interface AssetFieldConfig {
+  showCategory: boolean;
+  showStatus: boolean;
+  showLocation: boolean;
+  showSerialNumber: boolean;
+  showManufacturer: boolean;
+  showModel: boolean;
+  showNotes: boolean;
+  showAssetTagColumn?: boolean;
+  showNameColumn?: boolean;
+  showCategoryColumn?: boolean;
+  showLocationColumn?: boolean;
+  showSerialNumberColumn?: boolean;
+  showManufacturerColumn?: boolean;
+  showModelColumn?: boolean;
+  showStatusColumn?: boolean;
+}
+
 export interface DynamicFormVersion {
   id: string;
-  targetModule: 'work_requests' | 'work_orders' | 'service_counter';
+  targetModule: 'work_requests' | 'work_orders' | 'service_counter' | 'assets';
   categoryId?: string; // null/undefined for global form
   versionNumber: number;
   status: 'Draft' | 'Validation' | 'Pending Review' | 'Published' | 'Archived';
@@ -127,6 +145,7 @@ export interface DynamicFormVersion {
   };
   workOrderStatuses?: WorkOrderStatusOption[];
   serviceCounterFields?: ServiceCounterFieldConfig;
+  assetFields?: AssetFieldConfig;
   sections: {
     id: string;
     title: string;

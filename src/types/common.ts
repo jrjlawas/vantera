@@ -13,6 +13,8 @@ export interface BusinessProfile {
   browserTabLogo?: string; // Validated Base64 data URL for browser tab favicon
   currency?: string; // e.g. 'USD', 'PHP', or custom ISO code
   country?: string; // ISO country code for mobile number masking, e.g. 'PH', 'US'
+  assetLabel?: string; // Configurable label for "Asset" (e.g. "Product", "Service", "Equipment")
+  workCategoryLabel?: string; // Configurable label for "Work Category" (e.g. "Product Category", "Service Category")
   updatedAt?: TimestampLike | string;
   updatedBy?: string;
 }

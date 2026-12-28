@@ -8,6 +8,7 @@ export type WorkRequestStatus =
   | 'Revision Required'
   | 'Resubmitted'
   | 'Pending Approval'
+  | 'Partially Approved'
   | 'Approved'
   | 'Rejected'
   | 'Cancelled'
@@ -36,6 +37,9 @@ export interface WorkRequestCategory {
   description: string;
   defaultDepartmentId?: string;
   workOrderPolicy: 'Manual' | 'AutomaticAfterApproval' | 'DirectCreation';
+  allowDirectWorkRequest?: boolean;
+  allowDirectWorkOrder?: boolean;
+  assetIds?: string[];
   isActive: boolean;
   subcategories: { id: string; name: string; isActive: boolean }[];
 }
@@ -49,6 +53,10 @@ export interface ServiceRequestItem {
   estimatedCost?: number;
   serviceFee?: number;
   quantity?: number;
+  assetId?: string;
+  assetNameSnapshot?: string;
+  approvalStatus?: 'Pending' | 'Approved' | 'Rejected';
+  approvalTag?: string;
   dynamicData: Record<string, unknown>;
   linkedWorkOrderId?: string;
   linkedWorkOrderNumber?: string;
@@ -74,6 +82,7 @@ export interface WorkRequest {
   assignedTeamId?: string;
   assetId?: string;
   assetNameSnapshot?: string;
+  quantity?: number;
   location?: {
     building?: string;
     floor?: string;
@@ -81,12 +90,14 @@ export interface WorkRequest {
     notes?: string;
   };
   estimatedCost?: number;
+  dueDate?: string;
   formVersionId?: string;
   dynamicData: Record<string, unknown>;
   serviceItems?: ServiceRequestItem[];
   fieldSnapshots?: Record<string, unknown>;
   internalRemarks?: string;
-  approvalStatus: 'Not Required' | 'Pending' | 'Approved' | 'Rejected';
+  approvalStatus: 'Not Required' | 'Pending' | 'Partially Approved' | 'Approved' | 'Rejected';
+  approvalTag?: string;
   approvalInstanceId?: string;
   paymentStatus: PaymentStatus;
   serviceCounterTransactionId?: string;
@@ -119,6 +130,7 @@ export interface WorkOrder {
   technicianUids: string[];
   assetId?: string;
   assetNameSnapshot?: string;
+  quantity?: number;
   location?: {
     building?: string;
     floor?: string;
@@ -154,6 +166,7 @@ export interface ServiceCounterTransaction {
   contactNumber: string;
   emailAddress?: string;
   customerReferenceNumber?: string;
+  pickupDate?: string;
   categoryId: string;
   categoryName: string;
   serviceFee: number;

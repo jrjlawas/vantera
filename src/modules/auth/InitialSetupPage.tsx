@@ -53,12 +53,14 @@ export const InitialSetupPage: React.FC = () => {
       const uid = cred.user.uid;
       const normalizedUsername = form.username.trim().toLowerCase();
       const allPerms = buildFullAdminPermissions();
+      const adminPerms = { ...allPerms };
+      delete adminPerms['system_settings.operational_reset.Manage'];
 
       const batch = writeBatch(db);
 
       const roles = [
         { id: 'super_admin', name: 'Platform Super Administrator', isSystemProtected: true, permissions: allPerms },
-        { id: 'admin', name: 'Administrator', isSystemProtected: false, permissions: allPerms },
+        { id: 'admin', name: 'Administrator', isSystemProtected: false, permissions: adminPerms },
         {
           id: 'manager',
           name: 'Manager',

@@ -39,8 +39,10 @@ interface ApprovalInstance {
   requestTitle?: string;
   method: string;
   status: string;
+  approvalTag?: string;
   ruleVersion: number;
   approverUids?: string[];
+  currentStepIndex?: number;
   createdAt?: { toDate?: () => Date };
   actions?: { actorName: string; decision: string; comment?: string; timestamp?: string }[];
 }
@@ -85,9 +87,25 @@ export const ApprovalsPage: React.FC = () => {
     },
   });
 
+  const isAssignedToMe = (inst: ApprovalInstance): boolean => {
+    if (!profile?.uid || inst.status !== 'Pending') return false;
+    const approvers = inst.approverUids ?? [];
+    if ((inst.method === 'SEQUENTIAL' || inst.method === 'FIXED_WORKFLOW') && approvers.length > 0) {
+      return approvers[inst.currentStepIndex ?? 0] === profile.uid;
+    }
+    return approvers.includes(profile.uid);
+  };
+
   const counts = useMemo(() => {
     const pending = instances.filter((i) => i.status === 'Pending');
-    const mine = pending.filter((i) => profile?.uid && (i.approverUids ?? []).includes(profile.uid));
+    const mine = pending.filter((i) => {
+      if (!profile?.uid) return false;
+      const approvers = i.approverUids ?? [];
+      if ((i.method === 'SEQUENTIAL' || i.method === 'FIXED_WORKFLOW') && approvers.length > 0) {
+        return approvers[i.currentStepIndex ?? 0] === profile.uid;
+      }
+      return approvers.includes(profile.uid);
+    });
     return {
       total: instances.length,
       pending: pending.length,
@@ -101,7 +119,13 @@ export const ApprovalsPage: React.FC = () => {
     const term = searchTerm.trim().toLowerCase();
     return instances.filter((inst) => {
       if (tab === 'mine') {
-        if (inst.status !== 'Pending' || !profile?.uid || !(inst.approverUids ?? []).includes(profile.uid)) return false;
+        if (inst.status !== 'Pending' || !profile?.uid) return false;
+        const approvers = inst.approverUids ?? [];
+        const match =
+          (inst.method === 'SEQUENTIAL' || inst.method === 'FIXED_WORKFLOW') && approvers.length > 0
+            ? approvers[inst.currentStepIndex ?? 0] === profile.uid
+            : approvers.includes(profile.uid);
+        if (!match) return false;
       } else if (tab !== 'all' && inst.status !== tab) {
         return false;
       }
@@ -246,7 +270,17 @@ export const ApprovalsPage: React.FC = () => {
                       {inst.createdAt?.toDate ? ` • ${inst.createdAt.toDate().toLocaleDateString()}` : ''}
                     </Typography>
                   </Box>
-                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexShrink: 0 }}>
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexShrink: 0, flexWrap: 'wrap' }}>
+                    {inst.approvalTag && <Chip size="small" label={inst.approvalTag} color="info" />}
+                    {(inst.method === 'SEQUENTIAL' || inst.method === 'FIXED_WORKFLOW') && approvers.length > 0 && inst.status === 'Pending' && (
+                      <Chip
+                        size="small"
+                        label={`Step ${(inst.currentStepIndex ?? 0) + 1} of ${approvers.length}`}
+                        color="primary"
+                        variant="outlined"
+                      />
+                    )}
+                    {isAssignedToMe(inst) && <Chip size="small" label="Assigned to Me" color="secondary" variant="outlined" />}
                     <Chip
                       size="small"
                       label={inst.status}
@@ -264,17 +298,23 @@ export const ApprovalsPage: React.FC = () => {
                 {approvers.length > 0 && (
                   <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
                     <Typography variant="caption" color="text.secondary" fontWeight={600}>
-                      Assigned Approvers:
+                      {inst.method === 'SEQUENTIAL' ? 'Sequential Approvers:' : 'Assigned Approvers:'}
                     </Typography>
-                    {approvers.map((u) => (
-                      <Chip
-                        key={u.uid}
-                        size="small"
-                        variant="outlined"
-                        avatar={<Avatar src={u.profilePicture || undefined}>{u.firstName[0]}</Avatar>}
-                        label={`${u.firstName} ${u.lastName}`}
-                      />
-                    ))}
+                    {approvers.map((u, idx) => {
+                      const stepIdx = inst.currentStepIndex ?? 0;
+                      const isDone = inst.status === 'Approved' || idx < stepIdx;
+                      const isCurrent = inst.status === 'Pending' && idx === stepIdx;
+                      return (
+                        <Chip
+                          key={u.uid}
+                          size="small"
+                          color={isDone ? 'success' : isCurrent ? 'primary' : 'default'}
+                          variant={isCurrent ? 'filled' : 'outlined'}
+                          avatar={<Avatar src={u.profilePicture || undefined}>{u.firstName[0]}</Avatar>}
+                          label={`${idx + 1}. ${u.firstName} ${u.lastName}${isDone ? ' ✓' : isCurrent ? ' (Current)' : ''}`}
+                        />
+                      );
+                    })}
                   </Box>
                 )}
 
@@ -309,25 +349,33 @@ export const ApprovalsPage: React.FC = () => {
                   </>
                 )}
 
-                {inst.status === 'Pending' && (canApprove || canReject || canDelegate) && (
-                  <Box sx={{ display: 'flex', gap: 1, justifyContent: 'flex-end', pt: 0.5 }}>
-                    {canDelegate && (
-                      <Button
-                        size="small"
-                        variant="outlined"
-                        startIcon={<Forward />}
-                        onClick={() => setDelegateTarget(inst)}
-                      >
-                        Delegate
-                      </Button>
-                    )}
-                    {(canApprove || canReject) && (
-                      <Button size="small" variant="contained" onClick={() => setSelected(inst)}>
-                        Review &amp; Decide
-                      </Button>
-                    )}
-                  </Box>
-                )}
+                {inst.status === 'Pending' &&
+                  (canApprove || canReject || canDelegate) &&
+                  ((inst.method !== 'SEQUENTIAL' && inst.method !== 'FIXED_WORKFLOW') ||
+                    approvers.length === 0 ||
+                    isAssignedToMe(inst) ||
+                    canDelegate) && (
+                    <Box sx={{ display: 'flex', gap: 1, justifyContent: 'flex-end', pt: 0.5 }}>
+                      {canDelegate && (
+                        <Button
+                          size="small"
+                          variant="outlined"
+                          startIcon={<Forward />}
+                          onClick={() => setDelegateTarget(inst)}
+                        >
+                          Delegate
+                        </Button>
+                      )}
+                      {(canApprove || canReject) &&
+                        ((inst.method !== 'SEQUENTIAL' && inst.method !== 'FIXED_WORKFLOW') ||
+                          approvers.length === 0 ||
+                          isAssignedToMe(inst)) && (
+                          <Button size="small" variant="contained" onClick={() => setSelected(inst)}>
+                            Review &amp; Decide
+                          </Button>
+                        )}
+                    </Box>
+                  )}
               </CardContent>
             </Card>
           );

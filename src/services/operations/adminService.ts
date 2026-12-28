@@ -160,7 +160,17 @@ export async function updateUser(
 }
 
 export async function saveBusinessProfile(
-  input: Pick<BusinessProfile, 'businessName' | 'businessDescription' | 'businessLogo' | 'browserTabLogo' | 'currency' | 'country'>,
+  input: Pick<
+    BusinessProfile,
+    | 'businessName'
+    | 'businessDescription'
+    | 'businessLogo'
+    | 'browserTabLogo'
+    | 'currency'
+    | 'country'
+    | 'assetLabel'
+    | 'workCategoryLabel'
+  >,
   actor: UserProfile,
 ): Promise<void> {
   if (input.businessLogo) {
@@ -189,6 +199,8 @@ export async function saveBusinessProfile(
       browserTabLogo: input.browserTabLogo ?? '',
       currency: (input.currency || 'USD').trim().toUpperCase(),
       country: (input.country || 'US').trim().toUpperCase(),
+      assetLabel: input.assetLabel?.trim() || 'Asset',
+      workCategoryLabel: input.workCategoryLabel?.trim() || 'Work Category',
       updatedAt: serverTimestamp(),
       updatedBy: actor.uid,
     },

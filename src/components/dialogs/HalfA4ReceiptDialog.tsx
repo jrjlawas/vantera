@@ -9,7 +9,7 @@ import {
   Divider,
   Typography,
 } from '@mui/material';
-import { ContentCut, Print, ReceiptLong } from '@mui/icons-material';
+import { ContentCut, OpenInNew, Print, ReceiptLong } from '@mui/icons-material';
 import { QRCodeSVG } from 'qrcode.react';
 import { BrandLogo } from '@/components/common/BrandLogo';
 import { useUiStore } from '@/stores/uiStore';
@@ -267,6 +267,15 @@ export const HalfA4ReceiptDialog: React.FC<HalfA4ReceiptDialogProps> = ({ receip
       )}
       <DialogActions>
         <Button onClick={onClose}>Close</Button>
+        {receipt?.trackingUrl && (
+          <Button
+            variant="outlined"
+            startIcon={<OpenInNew />}
+            onClick={() => window.open(receipt.trackingUrl, '_blank', 'noopener,noreferrer')}
+          >
+            Open Tracking Page
+          </Button>
+        )}
         <Button variant="contained" startIcon={<Print />} onClick={() => window.print()}>
           Print Half-A4 Receipt
         </Button>
