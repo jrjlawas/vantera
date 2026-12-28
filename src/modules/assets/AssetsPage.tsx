@@ -1,15 +1,17 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Alert,
   Box,
   Button,
   Card,
   Chip,
+  CircularProgress,
   Dialog,
   DialogActions,
   DialogContent,
   DialogTitle,
   IconButton,
+  InputAdornment,
   MenuItem,
   Table,
   TableBody,
@@ -21,23 +23,29 @@ import {
   Tooltip,
   Typography,
 } from '@mui/material';
-import { DataGrid, GridColDef } from '@mui/x-data-grid';
-import { Add, DeleteOutline, Edit, Tune } from '@mui/icons-material';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { DataGrid, GridColDef, GridPaginationModel } from '@mui/x-data-grid';
+import { Add, DeleteOutline, Edit, Search, Tune } from '@mui/icons-material';
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
 import {
   arrayRemove,
   arrayUnion,
   collection,
   doc,
+  DocumentData,
+  getCountFromServer,
   getDoc,
   getDocs,
   limit,
   orderBy,
   query,
+  QueryConstraint,
+  QueryDocumentSnapshot,
   serverTimestamp,
   setDoc,
+  startAfter,
   updateDoc,
+  where,
   writeBatch,
 } from 'firebase/firestore';
 import { db } from '@/services/firebase/config';
@@ -69,6 +77,22 @@ export const AssetsPage: React.FC = () => {
   const [bulkError, setBulkError] = useState<string | null>(null);
   const [editingAsset, setEditingAsset] = useState<Asset | null>(null);
   const [saving, setSaving] = useState(false);
+  const [searchInput, setSearchInput] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
+  const [categoryFilter, setCategoryFilter] = useState<string>('ALL');
+  const [statusFilter, setStatusFilter] = useState<string>('ALL');
+  const [paginationModel, setPaginationModel] = useState<GridPaginationModel>({
+    page: 0,
+    pageSize: 25,
+  });
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedSearch(searchInput.trim().toLowerCase());
+      setPaginationModel((prev) => ({ ...prev, page: 0 }));
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [searchInput]);
 
   interface BulkAssetRow {
     rowId: string;
@@ -139,15 +163,84 @@ export const AssetsPage: React.FC = () => {
     },
   });
 
-  const activeCategories = categories.filter((c) => c.isActive);
+  const activeCategories = useMemo(() => categories.filter((c) => c.isActive), [categories]);
 
-  const { data: assets = [], isLoading } = useQuery({
-    queryKey: ['assets'],
+  const { categoryById, categoryByAssetId } = useMemo(() => {
+    const byId = new Map<string, WorkRequestCategory>();
+    const byAsset = new Map<string, WorkRequestCategory>();
+    for (const c of categories) {
+      byId.set(c.id, c);
+      if (Array.isArray(c.assetIds)) {
+        for (const aId of c.assetIds) {
+          if (!byAsset.has(aId)) byAsset.set(aId, c);
+        }
+      }
+    }
+    return { categoryById: byId, categoryByAssetId: byAsset };
+  }, [categories]);
+
+  const PAGE_SIZE = 50;
+
+  const { data: totalAssetCount } = useQuery({
+    queryKey: ['assets-count', categoryFilter, statusFilter],
     queryFn: async () => {
-      const snap = await getDocs(query(collection(db, 'assets'), orderBy('createdAt', 'desc'), limit(100)));
-      return snap.docs.map((d) => ({ id: d.id, ...d.data() }) as Asset);
+      const constraints: QueryConstraint[] = [];
+      if (categoryFilter !== 'ALL') constraints.push(where('categoryId', '==', categoryFilter));
+      if (statusFilter !== 'ALL') constraints.push(where('status', '==', statusFilter));
+      const snap = await getCountFromServer(query(collection(db, 'assets'), ...constraints));
+      return snap.data().count;
     },
   });
+
+  const {
+    data: assetPages,
+    isLoading,
+    fetchNextPage,
+    hasNextPage,
+    isFetchingNextPage,
+  } = useInfiniteQuery({
+    queryKey: ['assets', categoryFilter, statusFilter],
+    initialPageParam: null as QueryDocumentSnapshot<DocumentData> | null,
+    queryFn: async ({ pageParam }) => {
+      const constraints: QueryConstraint[] = [];
+      if (categoryFilter !== 'ALL') constraints.push(where('categoryId', '==', categoryFilter));
+      if (statusFilter !== 'ALL') constraints.push(where('status', '==', statusFilter));
+      constraints.push(orderBy('createdAt', 'desc'));
+      if (pageParam) constraints.push(startAfter(pageParam));
+      constraints.push(limit(PAGE_SIZE));
+
+      const snap = await getDocs(query(collection(db, 'assets'), ...constraints));
+      const items = snap.docs.map((d) => ({ id: d.id, ...d.data() }) as Asset);
+      const lastDoc = snap.docs.length === PAGE_SIZE ? snap.docs[snap.docs.length - 1] : null;
+      return { items, nextCursor: lastDoc };
+    },
+    getNextPageParam: (lastPage) => lastPage.nextCursor ?? undefined,
+  });
+
+  const loadedAssets = useMemo(
+    () => assetPages?.pages.flatMap((p) => p.items) ?? [],
+    [assetPages],
+  );
+
+  const filteredAssets = useMemo(() => {
+    if (!debouncedSearch) return loadedAssets;
+    return loadedAssets.filter((a) => {
+      const catName =
+        categoryById.get(a.categoryId ?? '')?.name ??
+        categoryByAssetId.get(a.id)?.name ??
+        a.categoryName ??
+        '';
+      return (
+        (a.assetTag ?? '').toLowerCase().includes(debouncedSearch) ||
+        (a.name ?? '').toLowerCase().includes(debouncedSearch) ||
+        catName.toLowerCase().includes(debouncedSearch) ||
+        (a.locationName ?? '').toLowerCase().includes(debouncedSearch) ||
+        (a.serialNumber ?? '').toLowerCase().includes(debouncedSearch) ||
+        (a.manufacturer ?? '').toLowerCase().includes(debouncedSearch) ||
+        (a.model ?? '').toLowerCase().includes(debouncedSearch)
+      );
+    });
+  }, [loadedAssets, debouncedSearch, categoryById, categoryByAssetId]);
 
   const resetForm = () => {
     const firstCat = activeCategories[0] ?? categories[0];
@@ -277,6 +370,7 @@ export const AssetsPage: React.FC = () => {
 
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['assets'] }),
+        queryClient.invalidateQueries({ queryKey: ['assets-count'] }),
         queryClient.invalidateQueries({ queryKey: ['work-categories'] }),
         queryClient.invalidateQueries({ queryKey: ['work-category-assets'] }),
         queryClient.invalidateQueries({ queryKey: ['work-request-assets'] }),
@@ -413,6 +507,7 @@ export const AssetsPage: React.FC = () => {
       }
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['assets'] }),
+        queryClient.invalidateQueries({ queryKey: ['assets-count'] }),
         queryClient.invalidateQueries({ queryKey: ['work-categories'] }),
         queryClient.invalidateQueries({ queryKey: ['work-category-assets'] }),
         queryClient.invalidateQueries({ queryKey: ['work-request-assets'] }),
@@ -441,10 +536,8 @@ export const AssetsPage: React.FC = () => {
             headerName: workCategorySingular,
             width: 170,
             valueGetter: (_val, row) => {
-              const linkedCat =
-                categories.find((c) => c.id === row.categoryId) ??
-                categories.find((c) => c.assetIds?.includes(row.id));
-              return linkedCat?.name ?? '—';
+              const linkedCat = categoryById.get(row.categoryId ?? '') ?? categoryByAssetId.get(row.id);
+              return linkedCat?.name ?? row.categoryName ?? '—';
             },
           } as GridColDef<Asset>,
         ]
@@ -499,6 +592,14 @@ export const AssetsPage: React.FC = () => {
       : []),
   ];
 
+  const handlePaginationChange = (model: GridPaginationModel) => {
+    setPaginationModel(model);
+    const neededCount = (model.page + 1) * model.pageSize;
+    if (neededCount >= loadedAssets.length && hasNextPage && !isFetchingNextPage) {
+      fetchNextPage();
+    }
+  };
+
   return (
     <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2.5 }}>
       <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 1.5 }}>
@@ -528,18 +629,90 @@ export const AssetsPage: React.FC = () => {
         </Box>
       </Box>
 
-      <Card>
+      <Card sx={{ p: 2, display: 'flex', flexDirection: 'column', gap: 1.5 }}>
+        <Box sx={{ display: 'flex', gap: 1.5, flexWrap: 'wrap', alignItems: 'center' }}>
+          <TextField
+            size="small"
+            placeholder={`Search loaded ${assetPlural.toLowerCase()} (tag, name, serial, location)...`}
+            value={searchInput}
+            onChange={(e) => setSearchInput(e.target.value)}
+            sx={{ flex: 1, minWidth: 240 }}
+            InputProps={{
+              startAdornment: (
+                <InputAdornment position="start">
+                  <Search fontSize="small" />
+                </InputAdornment>
+              ),
+            }}
+          />
+          <TextField
+            select
+            size="small"
+            label={workCategorySingular}
+            value={categoryFilter}
+            onChange={(e) => {
+              setCategoryFilter(e.target.value);
+              setPaginationModel((prev) => ({ ...prev, page: 0 }));
+            }}
+            sx={{ minWidth: 190 }}
+          >
+            <MenuItem value="ALL">All {workCategorySingular}</MenuItem>
+            {categories.map((c) => (
+              <MenuItem key={c.id} value={c.id}>
+                {c.name}
+              </MenuItem>
+            ))}
+          </TextField>
+          <TextField
+            select
+            size="small"
+            label="Status"
+            value={statusFilter}
+            onChange={(e) => {
+              setStatusFilter(e.target.value);
+              setPaginationModel((prev) => ({ ...prev, page: 0 }));
+            }}
+            sx={{ minWidth: 150 }}
+          >
+            <MenuItem value="ALL">All Statuses</MenuItem>
+            <MenuItem value="Active">Active</MenuItem>
+            <MenuItem value="Under Maintenance">Under Maintenance</MenuItem>
+            <MenuItem value="Out of Service">Out of Service</MenuItem>
+            <MenuItem value="Retired">Retired</MenuItem>
+          </TextField>
+        </Box>
+
         <DataGrid
-          rows={assets}
+          rows={filteredAssets}
           columns={columns}
-          loading={isLoading}
-          autoHeight
-          pageSizeOptions={[25, 50]}
+          loading={isLoading || isFetchingNextPage}
+          paginationModel={paginationModel}
+          onPaginationModelChange={handlePaginationChange}
+          pageSizeOptions={[25, 50, 100]}
+          disableRowSelectionOnClick
           onRowClick={(p) => {
             if (canEdit) openEditDialog(p.row);
           }}
-          sx={{ cursor: canEdit ? 'pointer' : 'default' }}
+          sx={{ height: 560, cursor: canEdit ? 'pointer' : 'default' }}
         />
+
+        <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 1 }}>
+          <Typography variant="caption" color="text.secondary">
+            Showing {filteredAssets.length} of {loadedAssets.length} loaded {assetPlural.toLowerCase()}
+            {typeof totalAssetCount === 'number' ? ` (${totalAssetCount} total in registry)` : ''}
+          </Typography>
+          {hasNextPage && (
+            <Button
+              size="small"
+              variant="outlined"
+              disabled={isFetchingNextPage}
+              startIcon={isFetchingNextPage ? <CircularProgress size={14} /> : undefined}
+              onClick={() => fetchNextPage()}
+            >
+              {isFetchingNextPage ? 'Loading more...' : `Load Next ${PAGE_SIZE}`}
+            </Button>
+          )}
+        </Box>
       </Card>
 
       <Dialog open={open} onClose={() => !saving && setOpen(false)} maxWidth="xs" fullWidth>

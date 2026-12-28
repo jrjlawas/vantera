@@ -1490,6 +1490,12 @@ export async function settleServiceCounterPayment(
     changeAmount = Number(Math.max(0, received - totalAmount).toFixed(2));
   }
 
+  const wrRef = tx.linkedWorkRequestId ? doc(db, 'workRequests', tx.linkedWorkRequestId) : null;
+  const wrSnap = wrRef ? await getDoc(wrRef) : null;
+  const tokenHash = wrSnap?.exists() ? (wrSnap.data()?.publicTrackingTokenHash as string | undefined) : undefined;
+  const pubRef = tokenHash ? doc(db, 'publicTrackingTokens', tokenHash) : null;
+  const pubSnap = pubRef ? await getDoc(pubRef) : null;
+
   const batch = writeBatch(db);
   batch.update(txRef, {
     paymentMethod: input.paymentMethod,
@@ -1503,10 +1509,25 @@ export async function settleServiceCounterPayment(
     updatedAt: serverTimestamp(),
   });
 
-  if (tx.linkedWorkRequestId) {
-    batch.update(doc(db, 'workRequests', tx.linkedWorkRequestId), {
+  if (wrRef && tx.linkedWorkRequestId) {
+    batch.update(wrRef, {
       paymentStatus: 'Paid',
       updatedAt: serverTimestamp(),
+    });
+    batch.set(doc(collection(db, 'workRequestHistory')), {
+      workRequestId: tx.linkedWorkRequestId,
+      revisionNumber: wrSnap?.data()?.revisionNumber ?? 1,
+      action: 'Payment Settled',
+      actorUid: actor.uid,
+      actorName: `${actor.firstName} ${actor.lastName}`,
+      publicNote: `Counter transaction ${tx.transactionNumber ?? input.transactionId} marked as Paid via ${input.paymentMethod}${input.paymentReference ? ` (Ref: ${input.paymentReference})` : ''}.`,
+      timestamp: serverTimestamp(),
+    });
+  }
+
+  if (pubRef && pubSnap?.exists()) {
+    batch.update(pubRef, {
+      paymentStatus: 'Paid',
     });
   }
 
