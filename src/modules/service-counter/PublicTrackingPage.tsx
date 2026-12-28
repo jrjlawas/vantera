@@ -25,13 +25,23 @@ interface PublicTrackingResponse {
   currentStatus: string;
   workOrderNumber: string | null;
   workOrderStatus: string | null;
+  highlightedWorkOrderId?: string | null;
+  highlightedWorkOrderNumber?: string | null;
   estimatedCompletion: string | null;
   serviceItems?: {
     id: string;
     title: string;
     categoryName?: string;
     status: string;
+    workOrderId?: string | null;
     workOrderNumber?: string | null;
+  }[];
+  relatedWorkOrders?: {
+    id: string;
+    workOrderNumber: string;
+    title: string;
+    categoryName?: string;
+    status: string;
   }[];
   timeline: { status: string; publicNote: string; timestamp: string | null }[];
 }
@@ -121,35 +131,100 @@ export const PublicTrackingPage: React.FC = () => {
                         Service Request Items &amp; Current Status ({data.serviceItems.length})
                       </Typography>
                       <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
-                        {data.serviceItems.map((item, idx) => (
-                          <Box
-                            key={item.id || idx}
-                            sx={{
-                              p: 1.5,
-                              borderRadius: 1.5,
-                              border: '1px solid',
-                              borderColor: 'divider',
-                              display: 'flex',
-                              justifyContent: 'space-between',
-                              alignItems: 'center',
-                              flexWrap: 'wrap',
-                              gap: 1,
-                            }}
-                          >
-                            <Box>
-                              <Typography variant="body2" fontWeight={700}>
-                                #{idx + 1}: {item.title}
-                              </Typography>
-                              {item.categoryName && (
-                                <Typography variant="caption" color="text.secondary">
-                                  {item.categoryName}
-                                  {item.workOrderNumber ? ` • Work Order: ${item.workOrderNumber}` : ''}
-                                </Typography>
-                              )}
+                        {data.serviceItems.map((item, idx) => {
+                          const isHighlighted = Boolean(
+                            (data.highlightedWorkOrderId && item.workOrderId === data.highlightedWorkOrderId) ||
+                              (data.highlightedWorkOrderNumber &&
+                                item.workOrderNumber === data.highlightedWorkOrderNumber),
+                          );
+                          return (
+                            <Box
+                              key={item.id || idx}
+                              sx={{
+                                p: 1.5,
+                                borderRadius: 1.5,
+                                border: isHighlighted ? '2px solid' : '1px solid',
+                                borderColor: isHighlighted ? 'primary.main' : 'divider',
+                                bgcolor: isHighlighted ? 'action.selected' : 'transparent',
+                                display: 'flex',
+                                justifyContent: 'space-between',
+                                alignItems: 'center',
+                                flexWrap: 'wrap',
+                                gap: 1,
+                              }}
+                            >
+                              <Box>
+                                <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
+                                  <Typography variant="body2" fontWeight={700}>
+                                    #{idx + 1}: {item.title}
+                                  </Typography>
+                                  {isHighlighted && (
+                                    <Chip size="small" label="Scanned Work Order" color="primary" />
+                                  )}
+                                </Box>
+                                {item.categoryName && (
+                                  <Typography variant="caption" color="text.secondary">
+                                    {item.categoryName}
+                                    {item.workOrderNumber ? ` • Work Order: ${item.workOrderNumber}` : ''}
+                                  </Typography>
+                                )}
+                              </Box>
+                              <Chip size="small" label={item.status} color="primary" variant="outlined" />
                             </Box>
-                            <Chip size="small" label={item.status} color="primary" variant="outlined" />
-                          </Box>
-                        ))}
+                          );
+                        })}
+                      </Box>
+                    </>
+                  )}
+
+                  {data.relatedWorkOrders && data.relatedWorkOrders.length > 0 && (
+                    <>
+                      <Divider sx={{ my: 3 }} />
+                      <Typography variant="subtitle2" fontWeight={700} gutterBottom>
+                        Work Orders Under {data.requestNumber} ({data.relatedWorkOrders.length})
+                      </Typography>
+                      <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
+                        {data.relatedWorkOrders.map((wo) => {
+                          const isHighlighted = Boolean(
+                            (data.highlightedWorkOrderId && wo.id === data.highlightedWorkOrderId) ||
+                              (data.highlightedWorkOrderNumber &&
+                                wo.workOrderNumber === data.highlightedWorkOrderNumber),
+                          );
+                          return (
+                            <Box
+                              key={wo.id}
+                              sx={{
+                                p: 1.5,
+                                borderRadius: 1.5,
+                                border: isHighlighted ? '2px solid' : '1px solid',
+                                borderColor: isHighlighted ? 'primary.main' : 'divider',
+                                bgcolor: isHighlighted ? 'action.selected' : 'transparent',
+                                display: 'flex',
+                                justifyContent: 'space-between',
+                                alignItems: 'center',
+                                flexWrap: 'wrap',
+                                gap: 1,
+                              }}
+                            >
+                              <Box>
+                                <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
+                                  <Typography variant="body2" fontWeight={700}>
+                                    {wo.workOrderNumber} — {wo.title}
+                                  </Typography>
+                                  {isHighlighted && (
+                                    <Chip size="small" label="Scanned" color="primary" />
+                                  )}
+                                </Box>
+                                {wo.categoryName && (
+                                  <Typography variant="caption" color="text.secondary">
+                                    {wo.categoryName}
+                                  </Typography>
+                                )}
+                              </Box>
+                              <Chip size="small" label={wo.status} color={isHighlighted ? 'primary' : 'default'} variant="outlined" />
+                            </Box>
+                          );
+                        })}
                       </Box>
                     </>
                   )}

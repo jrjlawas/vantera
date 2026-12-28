@@ -24,6 +24,7 @@ import {
   updateWorkOrderExecution,
 } from '@/services/operations/workService';
 import { HalfA4ReceiptDialog, ReceiptViewData } from '@/components/dialogs/HalfA4ReceiptDialog';
+import { LoadingOverlay } from '@/components/feedback/LoadingOverlay';
 import { MoneyField } from '@/components/forms/MoneyField';
 import { DynamicFormVersion } from '@/types/dynamicFields';
 import { WorkOrder, WorkOrderStatus } from '@/types/work';
@@ -37,6 +38,7 @@ export const WorkOrderDetailPage: React.FC = () => {
   const canEdit = hasPermission('work_orders', 'orders', 'Edit');
 
   const [receiptData, setReceiptData] = useState<ReceiptViewData | null>(null);
+  const [regeneratingReceipt, setRegeneratingReceipt] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
@@ -185,10 +187,16 @@ export const WorkOrderDetailPage: React.FC = () => {
           <Button
             variant="outlined"
             startIcon={<QrCode2 />}
+            disabled={regeneratingReceipt}
             onClick={async () => {
               if (!profile) return;
-              const res = await regenerateReceiptForRecord({ type: 'workOrder', recordId: wo.id }, profile);
-              setReceiptData(res);
+              setRegeneratingReceipt(true);
+              try {
+                const res = await regenerateReceiptForRecord({ type: 'workOrder', recordId: wo.id }, profile);
+                setReceiptData(res);
+              } finally {
+                setRegeneratingReceipt(false);
+              }
             }}
           >
             Regenerate Receipt (QR)
@@ -417,6 +425,7 @@ export const WorkOrderDetailPage: React.FC = () => {
       </Grid>
 
       <HalfA4ReceiptDialog receipt={receiptData} onClose={() => setReceiptData(null)} />
+      <LoadingOverlay open={regeneratingReceipt} message="Regenerating Receipt (QR)..." />
     </Box>
   );
 };

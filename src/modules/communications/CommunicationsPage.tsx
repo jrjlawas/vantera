@@ -101,7 +101,7 @@ export const CommunicationsPage: React.FC = () => {
   const { profile } = useAuthStore();
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [users, setUsers] = useState<UserProfile[]>([]);
-  const [presenceMap, setPresenceMap] = useState<Record<string, { state: string; lastSeenMs: number }>>({});
+  const [presenceMap, setPresenceMap] = useState<Record<string, { state: string; lastSeenMs: number | null }>>({});
   const [activeConv, setActiveConv] = useState<Conversation | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [draftText, setDraftText] = useState('');
@@ -148,14 +148,14 @@ export const CommunicationsPage: React.FC = () => {
     const unsub = onSnapshot(
       query(collection(db, 'userPresence'), limit(200)),
       (snap) => {
-        const next: Record<string, { state: string; lastSeenMs: number }> = {};
+        const next: Record<string, { state: string; lastSeenMs: number | null }> = {};
         snap.forEach((d) => {
           const data = d.data();
           const lastSeenMs = data.lastSeen?.toMillis
             ? data.lastSeen.toMillis()
             : typeof data.clientUpdatedAt === 'number'
               ? data.clientUpdatedAt
-              : Date.now();
+              : null;
           next[d.id] = { state: data.state ?? 'offline', lastSeenMs };
         });
         setPresenceMap(next);
@@ -167,8 +167,22 @@ export const CommunicationsPage: React.FC = () => {
 
   const isUserOnline = (uid: string): boolean => {
     const p = presenceMap[uid];
-    if (!p || p.state !== 'online') return false;
-    return Math.abs(Date.now() - p.lastSeenMs) < 300_000;
+    if (!p || p.state !== 'online' || p.lastSeenMs === null) return false;
+    return Math.abs(nowTick - p.lastSeenMs) < 300_000;
+  };
+
+  const formatPresenceLabel = (uid: string): string => {
+    if (isUserOnline(uid)) return 'Online';
+    const p = presenceMap[uid];
+    if (!p || p.lastSeenMs === null) return 'Offline';
+    const diffSec = Math.max(1, Math.floor((nowTick - p.lastSeenMs) / 1000));
+    if (diffSec < 60) return `Offline • ${diffSec}s ago`;
+    const diffMin = Math.floor(diffSec / 60);
+    if (diffMin < 60) return `Offline • ${diffMin}m ago`;
+    const diffHr = Math.floor(diffMin / 60);
+    if (diffHr < 24) return `Offline • ${diffHr}h ago`;
+    const diffDays = Math.floor(diffHr / 24);
+    return `Offline • ${diffDays}d ago`;
   };
 
   // Subscribe to conversations where user is a participant, sorted by latest activity
@@ -196,7 +210,8 @@ export const CommunicationsPage: React.FC = () => {
         });
       setConversations(list);
       setActiveConv((prev) => {
-        if (!prev) return list[0] ?? null;
+        const firstWithMessages = list.find((c) => Boolean(c.lastMessageAt || c.lastMessageText)) ?? null;
+        if (!prev) return firstWithMessages;
         return list.find((c) => c.id === prev.id) ?? prev;
       });
     });
@@ -684,7 +699,9 @@ export const CommunicationsPage: React.FC = () => {
             CONVERSATIONS
           </Typography>
           <List dense>
-            {conversations.map((c) => {
+            {conversations
+              .filter((c) => Boolean(c.lastMessageAt || c.lastMessageText))
+              .map((c) => {
               const otherUid = c.type === 'direct' && profile ? c.participantUids.find((id) => id !== profile.uid) : undefined;
               const otherUser = otherUid ? users.find((u) => u.uid === otherUid) : undefined;
               const online = otherUid ? isUserOnline(otherUid) : false;
@@ -723,14 +740,14 @@ export const CommunicationsPage: React.FC = () => {
                   </Box>
                   <ListItemText
                     primary={getConversationTitle(c)}
-                    secondary={c.lastMessageText || (otherUid ? (online ? 'Online' : 'Offline') : c.type)}
+                    secondary={c.lastMessageText || (otherUid ? formatPresenceLabel(otherUid) : c.type)}
                     primaryTypographyProps={{ fontWeight: 600, noWrap: true }}
                     secondaryTypographyProps={{ noWrap: true }}
                   />
                 </ListItemButton>
               );
             })}
-            {conversations.length === 0 && (
+            {conversations.filter((c) => Boolean(c.lastMessageAt || c.lastMessageText)).length === 0 && (
               <Box sx={{ px: 2, py: 1.5 }}>
                 <Typography variant="caption" color="text.secondary">
                   No active conversations yet.
@@ -773,7 +790,7 @@ export const CommunicationsPage: React.FC = () => {
                     </Badge>
                     <ListItemText
                       primary={`${u.firstName} ${u.lastName}`}
-                      secondary={online ? 'Online' : 'Offline'}
+                      secondary={formatPresenceLabel(u.uid)}
                       primaryTypographyProps={{ fontSize: '0.82rem', fontWeight: 600, noWrap: true }}
                       secondaryTypographyProps={{
                         fontSize: '0.72rem',
@@ -830,9 +847,12 @@ export const CommunicationsPage: React.FC = () => {
                     </Typography>
                     <Typography variant="caption" color="text.secondary">
                       {activeConv.type === 'direct' && profile
-                        ? isUserOnline(activeConv.participantUids.find((id) => id !== profile.uid) ?? '')
-                          ? '● Online'
-                          : '○ Offline'
+                        ? (() => {
+                            const otherUid = activeConv.participantUids.find((id) => id !== profile.uid) ?? '';
+                            return isUserOnline(otherUid)
+                              ? '● Online'
+                              : `○ ${formatPresenceLabel(otherUid)}`;
+                          })()
                         : `Type: ${activeConv.type} • ${activeConv.participantUids.length} participant(s)`}
                     </Typography>
                   </Box>
@@ -1216,7 +1236,6 @@ export const CommunicationsPage: React.FC = () => {
               const u = users.find((usr) => usr.uid === uid);
               const isOwner = activeConv?.ownerUid === uid;
               const isAdmin = activeConv?.adminUids?.includes(uid);
-              const online = isUserOnline(uid);
               return (
                 <ListItemButton key={uid} disableRipple sx={{ borderRadius: 1 }}>
                   <Avatar src={u?.profilePicture || undefined} sx={{ width: 34, height: 34, mr: 1.5, fontSize: '0.8rem' }}>
@@ -1224,7 +1243,7 @@ export const CommunicationsPage: React.FC = () => {
                   </Avatar>
                   <ListItemText
                     primary={u ? `${u.firstName} ${u.lastName}` : uid}
-                    secondary={u ? `@${u.username} • ${online ? 'Online' : 'Offline'}` : online ? 'Online' : 'Offline'}
+                    secondary={u ? `@${u.username} • ${formatPresenceLabel(uid)}` : formatPresenceLabel(uid)}
                   />
                   <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
                     <Chip

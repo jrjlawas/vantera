@@ -27,6 +27,7 @@ import {
   transitionWorkRequestStatus,
 } from '@/services/operations/workService';
 import { HalfA4ReceiptDialog, ReceiptViewData } from '@/components/dialogs/HalfA4ReceiptDialog';
+import { LoadingOverlay } from '@/components/feedback/LoadingOverlay';
 import { WorkRequest } from '@/types/work';
 import { useAuthStore } from '@/stores/authStore';
 
@@ -41,6 +42,7 @@ export const WorkRequestDetailPage: React.FC = () => {
 
   const [remarks, setRemarks] = useState('');
   const [receiptData, setReceiptData] = useState<ReceiptViewData | null>(null);
+  const [regeneratingReceipt, setRegeneratingReceipt] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
 
   const { data: wr, isLoading } = useQuery({
@@ -256,10 +258,16 @@ export const WorkRequestDetailPage: React.FC = () => {
           <Button
             variant="outlined"
             startIcon={<QrCode2 />}
+            disabled={regeneratingReceipt}
             onClick={async () => {
               if (!profile) return;
-              const res = await regenerateReceiptForRecord({ type: 'workRequest', recordId: wr.id }, profile);
-              setReceiptData(res);
+              setRegeneratingReceipt(true);
+              try {
+                const res = await regenerateReceiptForRecord({ type: 'workRequest', recordId: wr.id }, profile);
+                setReceiptData(res);
+              } finally {
+                setRegeneratingReceipt(false);
+              }
             }}
           >
             Regenerate Receipt (QR)
@@ -567,6 +575,7 @@ export const WorkRequestDetailPage: React.FC = () => {
       </Grid>
 
       <HalfA4ReceiptDialog receipt={receiptData} onClose={() => setReceiptData(null)} />
+      <LoadingOverlay open={regeneratingReceipt} message="Regenerating Receipt (QR)..." />
     </Box>
   );
 };

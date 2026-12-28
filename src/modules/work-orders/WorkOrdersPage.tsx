@@ -28,6 +28,7 @@ import {
   updateWorkOrderExecution,
 } from '@/services/operations/workService';
 import { HalfA4ReceiptDialog, ReceiptViewData } from '@/components/dialogs/HalfA4ReceiptDialog';
+import { LoadingOverlay } from '@/components/feedback/LoadingOverlay';
 import { PriorityLevel, WorkOrder, WorkOrderStatus, WorkRequestCategory } from '@/types/work';
 import { useAuthStore } from '@/stores/authStore';
 
@@ -44,6 +45,7 @@ export const WorkOrdersPage: React.FC = () => {
   const [createOpen, setCreateOpen] = useState(false);
   const [selected, setSelected] = useState<WorkOrder | null>(null);
   const [receiptData, setReceiptData] = useState<ReceiptViewData | null>(null);
+  const [regeneratingReceipt, setRegeneratingReceipt] = useState(false);
   const [execState, setExecState] = useState({
     status: 'In Progress' as WorkOrderStatus,
     progressPercent: 0,
@@ -255,10 +257,16 @@ export const WorkOrdersPage: React.FC = () => {
                   size="small"
                   variant="outlined"
                   startIcon={<QrCode2 />}
+                  disabled={regeneratingReceipt}
                   onClick={async () => {
                     if (!profile) return;
-                    const res = await regenerateReceiptForRecord({ type: 'workOrder', recordId: selected.id }, profile);
-                    setReceiptData(res);
+                    setRegeneratingReceipt(true);
+                    try {
+                      const res = await regenerateReceiptForRecord({ type: 'workOrder', recordId: selected.id }, profile);
+                      setReceiptData(res);
+                    } finally {
+                      setRegeneratingReceipt(false);
+                    }
                   }}
                 >
                   Receipt (QR)
@@ -385,6 +393,7 @@ export const WorkOrdersPage: React.FC = () => {
       </Drawer>
 
       <HalfA4ReceiptDialog receipt={receiptData} onClose={() => setReceiptData(null)} />
+      <LoadingOverlay open={regeneratingReceipt} message="Regenerating Receipt (QR)..." />
     </Box>
   );
 };

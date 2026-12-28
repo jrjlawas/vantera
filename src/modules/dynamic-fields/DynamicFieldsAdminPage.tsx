@@ -84,6 +84,7 @@ const DEFAULT_SC_FIELDS: ServiceCounterFieldConfig = {
   showServiceSummary: true,
   showServiceDetails: true,
   allowMultipleServiceItems: true,
+  showItemQuantity: true,
   showItemFee: true,
   showDiscount: true,
   allowOnlinePayment: true,
@@ -596,6 +597,16 @@ export const DynamicFieldsAdminPage: React.FC = () => {
                   />
                 }
                 label="Allow Multiple Service Items (+ Add Item)"
+              />
+              <FormControlLabel
+                control={
+                  <Switch
+                    checked={scFields.showItemQuantity ?? true}
+                    disabled={!canManageForms}
+                    onChange={(e) => setScFields({ ...scFields, showItemQuantity: e.target.checked })}
+                  />
+                }
+                label="Item Quantity Field"
               />
             </Box>
 

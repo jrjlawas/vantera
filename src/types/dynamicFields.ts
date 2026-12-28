@@ -102,6 +102,7 @@ export interface ServiceCounterFieldConfig {
   showServiceSummary: boolean;
   showServiceDetails: boolean;
   allowMultipleServiceItems: boolean;
+  showItemQuantity?: boolean;
   showItemFee: boolean;
   showDiscount: boolean;
   allowOnlinePayment: boolean;

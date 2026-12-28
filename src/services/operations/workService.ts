@@ -757,6 +757,7 @@ export async function createServiceCounterTransaction(
       title: string;
       description: string;
       serviceFee?: number;
+      quantity?: number;
       dynamicData: Record<string, unknown>;
     }[];
     serviceFee: number;
@@ -1096,13 +1097,34 @@ export async function regenerateReceiptForRecord(
       if (txSnap.exists()) txData = txSnap.data();
     }
 
-    const wrItems = ((wr.serviceItems ?? []) as ServiceRequestItem[]).map((it) => ({
-      id: it.id,
-      title: it.title,
-      categoryName: it.categoryName,
-      status: it.linkedWorkOrderId ? 'Converted to Work Order' : wr.status,
-      workOrderNumber: it.linkedWorkOrderNumber || undefined,
-      fee: Number(it.serviceFee ?? it.estimatedCost ?? 0),
+    const siblingWoSnap = await getDocs(
+      query(collection(db, 'workOrders'), where('linkedWorkRequestId', '==', wr.id), limit(50)),
+    );
+    const siblingWos: Record<string, unknown>[] = siblingWoSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Record<string, unknown>) }));
+    const woById = new Map(siblingWos.map((w) => [String(w.id), w]));
+    const woByNum = new Map(siblingWos.map((w) => [String(w.workOrderNumber ?? ''), w]));
+
+    const wrItems = ((wr.serviceItems ?? []) as ServiceRequestItem[]).map((it) => {
+      const matchedWo =
+        (it.linkedWorkOrderId ? woById.get(it.linkedWorkOrderId) : undefined) ??
+        (it.linkedWorkOrderNumber ? woByNum.get(it.linkedWorkOrderNumber) : undefined);
+      return {
+        id: it.id,
+        title: it.title,
+        categoryName: it.categoryName,
+        status: matchedWo ? String(matchedWo.status ?? wr.status) : it.linkedWorkOrderId ? 'Converted to Work Order' : wr.status,
+        workOrderId: (matchedWo?.id as string | undefined) ?? it.linkedWorkOrderId ?? undefined,
+        workOrderNumber: (matchedWo?.workOrderNumber as string | undefined) || it.linkedWorkOrderNumber || undefined,
+        fee: Number(it.serviceFee ?? it.estimatedCost ?? 0),
+      };
+    });
+
+    const relatedWorkOrders = siblingWos.map((w) => ({
+      id: String(w.id),
+      workOrderNumber: String(w.workOrderNumber ?? ''),
+      title: String(w.title ?? ''),
+      categoryName: String(w.categoryName ?? ''),
+      status: String(w.status ?? 'Open'),
     }));
 
     const publicServiceItems =
@@ -1130,6 +1152,7 @@ export async function regenerateReceiptForRecord(
       workOrderStatus: null,
       estimatedCompletion: null,
       serviceItems: publicServiceItems,
+      relatedWorkOrders,
       timeline: [{ status: wr.status, publicNote: 'Receipt regenerated', timestamp: nowIso }],
       revoked: false,
       expiresAt: new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString(),
@@ -1170,28 +1193,83 @@ export async function regenerateReceiptForRecord(
   if (!woSnap.exists()) throw new Error('Work Order not found.');
   const wo = woSnap.data()!;
 
-  const woServiceItems = [
-    {
-      id: wo.id,
-      title: wo.title,
-      categoryName: wo.categoryName,
-      status: wo.status,
-      workOrderNumber: wo.workOrderNumber,
-    },
-  ];
+  let parentWr: Record<string, unknown> | null = null;
+  let siblingWos: Record<string, unknown>[] = [{ id: woSnap.id, ...wo }];
+
+  if (wo.linkedWorkRequestId) {
+    const [wrSnap, sibSnap] = await Promise.all([
+      getDoc(doc(db, 'workRequests', wo.linkedWorkRequestId)),
+      getDocs(
+        query(collection(db, 'workOrders'), where('linkedWorkRequestId', '==', wo.linkedWorkRequestId), limit(50)),
+      ),
+    ]);
+    if (wrSnap.exists()) {
+      parentWr = { id: wrSnap.id, ...wrSnap.data() };
+    }
+    if (!sibSnap.empty) {
+      siblingWos = sibSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    }
+  }
+
+  const woById = new Map(siblingWos.map((w) => [String(w.id), w]));
+  const woByNum = new Map(siblingWos.map((w) => [String(w.workOrderNumber ?? ''), w]));
+
+  const parentWrItems = ((parentWr?.serviceItems ?? []) as ServiceRequestItem[]).map((it) => {
+    const matchedWo =
+      (it.linkedWorkOrderId ? woById.get(it.linkedWorkOrderId) : undefined) ??
+      (it.linkedWorkOrderNumber ? woByNum.get(it.linkedWorkOrderNumber) : undefined);
+    return {
+      id: it.id,
+      title: it.title,
+      categoryName: it.categoryName,
+      status: matchedWo
+        ? String(matchedWo.status ?? 'Open')
+        : it.linkedWorkOrderId
+          ? 'Converted to Work Order'
+          : String(parentWr?.status ?? wo.status),
+      workOrderId: matchedWo ? String(matchedWo.id) : it.linkedWorkOrderId || undefined,
+      workOrderNumber: matchedWo
+        ? String(matchedWo.workOrderNumber ?? '')
+        : it.linkedWorkOrderNumber || undefined,
+      fee: Number(it.serviceFee ?? it.estimatedCost ?? 0),
+    };
+  });
+
+  const woServiceItems =
+    parentWrItems.length > 0
+      ? parentWrItems
+      : siblingWos.map((w) => ({
+          id: String(w.id),
+          title: String(w.title ?? ''),
+          categoryName: String(w.categoryName ?? ''),
+          status: String(w.status ?? 'Open'),
+          workOrderId: String(w.id),
+          workOrderNumber: String(w.workOrderNumber ?? ''),
+        }));
+
+  const relatedWorkOrders = siblingWos.map((w) => ({
+    id: String(w.id),
+    workOrderNumber: String(w.workOrderNumber ?? ''),
+    title: String(w.title ?? ''),
+    categoryName: String(w.categoryName ?? ''),
+    status: String(w.status ?? 'Open'),
+  }));
 
   await setDoc(doc(db, 'publicTrackingTokens', tokenHash), {
     workRequestId: wo.linkedWorkRequestId || wo.id,
-    requestNumber: wo.linkedWorkRequestNumber || wo.workOrderNumber,
-    maskedCustomerName: 'Work Order',
-    serviceRequested: wo.categoryName ?? '',
-    title: wo.title ?? '',
+    requestNumber: (parentWr?.requestNumber as string) || wo.linkedWorkRequestNumber || wo.workOrderNumber,
+    maskedCustomerName: parentWr ? maskName(String(parentWr.requesterName ?? 'Customer')) : 'Work Order',
+    serviceRequested: (parentWr?.categoryName as string) || wo.categoryName || '',
+    title: (parentWr?.title as string) || wo.title || '',
     submissionDate: nowIso,
-    currentStatus: wo.status,
+    currentStatus: (parentWr?.status as string) || wo.status,
     workOrderNumber: wo.workOrderNumber,
     workOrderStatus: wo.status,
+    highlightedWorkOrderId: woSnap.id,
+    highlightedWorkOrderNumber: wo.workOrderNumber,
     estimatedCompletion: wo.targetCompletionDate || null,
     serviceItems: woServiceItems,
+    relatedWorkOrders,
     timeline: [{ status: wo.status, publicNote: `Work Order ${wo.workOrderNumber}`, timestamp: nowIso }],
     revoked: false,
     expiresAt: new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString(),

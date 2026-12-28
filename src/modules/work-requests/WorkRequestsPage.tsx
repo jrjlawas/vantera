@@ -30,6 +30,7 @@ import {
   transitionWorkRequestStatus,
 } from '@/services/operations/workService';
 import { HalfA4ReceiptDialog, ReceiptViewData } from '@/components/dialogs/HalfA4ReceiptDialog';
+import { LoadingOverlay } from '@/components/feedback/LoadingOverlay';
 import { PriorityLevel, WorkRequest, WorkRequestCategory } from '@/types/work';
 import { DynamicFieldDefinition, DynamicFormVersion } from '@/types/dynamicFields';
 import { DynamicFormRenderer } from '@/components/forms/DynamicFormRenderer';
@@ -51,6 +52,7 @@ export const WorkRequestsPage: React.FC = () => {
   const [createOpen, setCreateOpen] = useState(false);
   const [selected, setSelected] = useState<WorkRequest | null>(null);
   const [receiptData, setReceiptData] = useState<ReceiptViewData | null>(null);
+  const [regeneratingReceipt, setRegeneratingReceipt] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [remarks, setRemarks] = useState('');
@@ -429,10 +431,16 @@ export const WorkRequestsPage: React.FC = () => {
                   size="small"
                   variant="outlined"
                   startIcon={<QrCode2 />}
+                  disabled={regeneratingReceipt}
                   onClick={async () => {
                     if (!profile) return;
-                    const res = await regenerateReceiptForRecord({ type: 'workRequest', recordId: selected.id }, profile);
-                    setReceiptData(res);
+                    setRegeneratingReceipt(true);
+                    try {
+                      const res = await regenerateReceiptForRecord({ type: 'workRequest', recordId: selected.id }, profile);
+                      setReceiptData(res);
+                    } finally {
+                      setRegeneratingReceipt(false);
+                    }
                   }}
                 >
                   Receipt (QR)
@@ -541,6 +549,7 @@ export const WorkRequestsPage: React.FC = () => {
       </Drawer>
 
       <HalfA4ReceiptDialog receipt={receiptData} onClose={() => setReceiptData(null)} />
+      <LoadingOverlay open={regeneratingReceipt} message="Regenerating Receipt (QR)..." />
     </Box>
   );
 };

@@ -5,6 +5,7 @@ import {
   Badge,
   Box,
   Breadcrumbs,
+  Button,
   Divider,
   Drawer,
   IconButton,
@@ -36,6 +37,7 @@ import {
   History as AuditIcon,
   Tune as SettingsIcon,
   Menu as MenuIcon,
+  ArrowBack,
   ChevronLeft as ChevronLeftIcon,
   ChevronRight as ChevronRightIcon,
   Notifications as NotificationsIcon,
@@ -122,6 +124,35 @@ export const AppShell: React.FC = () => {
   >([]);
 
   const notifInitializedRef = useRef(false);
+  const navigatingBackRef = useRef(false);
+  const currentRoute = `${location.pathname}${location.search}`;
+  const [navHistory, setNavHistory] = useState<string[]>([currentRoute]);
+
+  useEffect(() => {
+    if (navigatingBackRef.current) {
+      navigatingBackRef.current = false;
+      return;
+    }
+    setNavHistory((prev) => {
+      if (prev[prev.length - 1] === currentRoute) return prev;
+      return [...prev.slice(-24), currentRoute];
+    });
+  }, [currentRoute]);
+
+  const canGoBack = navHistory.length > 1 || location.pathname !== '/';
+
+  const handleGoBack = () => {
+    if (navHistory.length > 1) {
+      const target = navHistory[navHistory.length - 2];
+      navigatingBackRef.current = true;
+      setNavHistory((prev) => prev.slice(0, -1));
+      navigate(target);
+      return;
+    }
+    if (location.pathname !== '/') {
+      navigate('/');
+    }
+  };
 
   // Subscribe to real-time in-app notifications (Communications & Approval assignments)
   useEffect(() => {
@@ -436,6 +467,32 @@ export const AppShell: React.FC = () => {
                 <MenuIcon />
               </IconButton>
             )}
+
+            <Tooltip title={canGoBack ? 'Go back to previous page' : 'No previous page'}>
+              <span>
+                {isMobile ? (
+                  <IconButton
+                    size="small"
+                    onClick={handleGoBack}
+                    disabled={!canGoBack}
+                    aria-label="Go back"
+                  >
+                    <ArrowBack fontSize="small" />
+                  </IconButton>
+                ) : (
+                  <Button
+                    size="small"
+                    variant="outlined"
+                    startIcon={<ArrowBack fontSize="small" />}
+                    onClick={handleGoBack}
+                    disabled={!canGoBack}
+                    sx={{ flexShrink: 0, px: 1.5, minHeight: 32 }}
+                  >
+                    Back
+                  </Button>
+                )}
+              </span>
+            </Tooltip>
 
             <Box sx={{ flex: 1, minWidth: 0 }}>
               <Typography variant="h6" noWrap sx={{ fontSize: '1.05rem', fontWeight: 700 }}>

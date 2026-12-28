@@ -75,6 +75,7 @@ export const ServiceCounterPage: React.FC = () => {
         categoryId: defaultCategoryId,
         title: '',
         description: '',
+        quantity: 1,
         serviceFee: 0,
         dynamicData: {} as Record<string, unknown>,
       },
@@ -130,6 +131,7 @@ export const ServiceCounterPage: React.FC = () => {
     showServiceSummary: true,
     showServiceDetails: true,
     allowMultipleServiceItems: true,
+    showItemQuantity: true,
     showItemFee: true,
     showDiscount: true,
     allowOnlinePayment: true,
@@ -155,7 +157,12 @@ export const ServiceCounterPage: React.FC = () => {
   });
 
   const onlinePaymentEnabled = activeGateways.length > 0;
-  const computedItemsFee = form.serviceItems.reduce((sum, it) => sum + Number(it.serviceFee || 0), 0);
+  const computedItemsFee = form.serviceItems.reduce(
+    (sum, it) =>
+      sum +
+      Number(it.serviceFee || 0) * (scFields.showItemQuantity ? Math.max(1, Number(it.quantity || 1)) : 1),
+    0,
+  );
   const effectiveServiceFee = form.serviceItems.length > 1 || computedItemsFee > 0 ? computedItemsFee : form.serviceFee;
   const totalAmount = Math.max(0, Number((effectiveServiceFee - form.discount).toFixed(2)));
 
@@ -179,6 +186,7 @@ export const ServiceCounterPage: React.FC = () => {
           categoryId: categories[0]?.id || '',
           title: '',
           description: '',
+          quantity: 1,
           serviceFee: 0,
           dynamicData: {},
         },
@@ -389,16 +397,9 @@ export const ServiceCounterPage: React.FC = () => {
 
               <Divider />
 
-              <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <Typography variant="h6" fontWeight={700}>
-                  2. Service Request Details (Shared Form Config)
-                </Typography>
-                {scFields.allowMultipleServiceItems && (
-                  <Button size="small" variant="outlined" startIcon={<Add />} onClick={addServiceItem}>
-                    Add Service Item
-                  </Button>
-                )}
-              </Box>
+              <Typography variant="h6" fontWeight={700}>
+                2. Service Request Details (Shared Form Config)
+              </Typography>
 
               {form.serviceItems.map((item, idx) => (
                 <Box
@@ -416,13 +417,20 @@ export const ServiceCounterPage: React.FC = () => {
                     )}
                   </Box>
 
-                  {(scFields.showServiceCategory || scFields.showItemFee) && (
+                  {(scFields.showServiceCategory || scFields.showItemQuantity || scFields.showItemFee) && (
                     <Box
                       sx={{
                         display: 'grid',
                         gridTemplateColumns: {
                           xs: '1fr',
-                          sm: scFields.showServiceCategory && scFields.showItemFee ? '2fr 1fr' : '1fr',
+                          sm:
+                            scFields.showServiceCategory && scFields.showItemQuantity && scFields.showItemFee
+                              ? '2fr 1fr 1fr'
+                              : scFields.showServiceCategory && (scFields.showItemQuantity || scFields.showItemFee)
+                                ? '2fr 1fr'
+                                : scFields.showItemQuantity && scFields.showItemFee
+                                  ? '1fr 1fr'
+                                  : '1fr',
                         },
                         gap: 2,
                       }}
@@ -443,6 +451,20 @@ export const ServiceCounterPage: React.FC = () => {
                               </MenuItem>
                             ))}
                         </TextField>
+                      )}
+                      {scFields.showItemQuantity && (
+                        <TextField
+                          label="Quantity"
+                          type="number"
+                          inputProps={{ min: 1, step: 1 }}
+                          value={item.quantity}
+                          onChange={(e) =>
+                            updateServiceItem(item.id, {
+                              quantity: Math.max(1, Math.floor(Number(e.target.value) || 1)),
+                            })
+                          }
+                          required
+                        />
                       )}
                       {scFields.showItemFee && (
                         <MoneyField
@@ -481,6 +503,14 @@ export const ServiceCounterPage: React.FC = () => {
                   />
                 </Box>
               ))}
+
+              {scFields.allowMultipleServiceItems && (
+                <Box sx={{ display: 'flex', justifyContent: 'flex-end' }}>
+                  <Button variant="outlined" startIcon={<Add />} onClick={addServiceItem}>
+                    Add Service Item
+                  </Button>
+                </Box>
+              )}
 
               <Divider />
 
@@ -574,6 +604,11 @@ export const ServiceCounterPage: React.FC = () => {
                   .map((tx) => (
                     <Box
                       key={tx.id}
+                      onClick={() => {
+                        if (tx.linkedWorkRequestId) {
+                          navigate(`/work-requests/${tx.linkedWorkRequestId}`);
+                        }
+                      }}
                       sx={{
                         p: 1.5,
                         borderRadius: 1.5,
@@ -583,10 +618,15 @@ export const ServiceCounterPage: React.FC = () => {
                         justifyContent: 'space-between',
                         alignItems: 'center',
                         gap: 1,
+                        cursor: tx.linkedWorkRequestId ? 'pointer' : 'default',
+                        transition: 'background-color 0.15s ease, border-color 0.15s ease',
+                        '&:hover': tx.linkedWorkRequestId
+                          ? { bgcolor: 'action.hover', borderColor: 'primary.main' }
+                          : undefined,
                       }}
                     >
                       <Box sx={{ minWidth: 0 }}>
-                        <Typography variant="subtitle2" fontWeight={700} noWrap>
+                        <Typography variant="subtitle2" fontWeight={700} color="primary" noWrap>
                           {tx.transactionNumber} → {tx.linkedWorkRequestNumber}
                         </Typography>
                         <Typography variant="caption" color="text.secondary" noWrap display="block">
@@ -605,7 +645,10 @@ export const ServiceCounterPage: React.FC = () => {
                             variant="contained"
                             color="success"
                             startIcon={<Payments />}
-                            onClick={() => openSettleDialog(tx)}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openSettleDialog(tx);
+                            }}
                           >
                             Pay Now
                           </Button>

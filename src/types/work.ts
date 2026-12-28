@@ -48,6 +48,7 @@ export interface ServiceRequestItem {
   description: string;
   estimatedCost?: number;
   serviceFee?: number;
+  quantity?: number;
   dynamicData: Record<string, unknown>;
   linkedWorkOrderId?: string;
   linkedWorkOrderNumber?: string;
