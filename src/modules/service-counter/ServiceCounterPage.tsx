@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Alert,
   Box,
@@ -29,7 +29,7 @@ import {
   regenerateReceiptForRecord,
   settleServiceCounterPayment,
 } from '@/services/operations/workService';
-import { Asset, PaymentMethod, ServiceCounterTransaction, WorkRequestCategory } from '@/types/work';
+import { Asset, PaymentMethod, PriorityLevel, ServiceCounterTransaction, WorkRequestCategory } from '@/types/work';
 import { DynamicFieldDefinition, DynamicFormVersion } from '@/types/dynamicFields';
 import { DynamicFormRenderer } from '@/components/forms/DynamicFormRenderer';
 import { MaskedPhoneField } from '@/components/forms/MaskedPhoneField';
@@ -65,7 +65,7 @@ export const ServiceCounterPage: React.FC = () => {
   const [settleReference, setSettleReference] = useState('');
   const [settling, setSettling] = useState(false);
 
-  const createInitialForm = (defaultCategoryId = '') => ({
+  const createInitialForm = (defaultCat?: WorkRequestCategory) => ({
     customerType: 'Individual' as 'Individual' | 'Company',
     customerName: '',
     companyName: '',
@@ -79,11 +79,13 @@ export const ServiceCounterPage: React.FC = () => {
         id: crypto.randomUUID(),
         assetId: '',
         assetNameSnapshot: '',
-        categoryId: defaultCategoryId,
+        categoryId: defaultCat?.id ?? '',
         title: '',
         description: '',
         quantity: 1,
         serviceFee: 0,
+        priority: (defaultCat?.defaultPriority ?? defaultCat?.allowedPriorities?.[0] ?? '') as PriorityLevel,
+        fileLink: '',
         dynamicData: {} as Record<string, unknown>,
       },
     ],
@@ -103,6 +105,27 @@ export const ServiceCounterPage: React.FC = () => {
       return snap.docs.map((d) => ({ id: d.id, ...d.data() }) as WorkRequestCategory);
     },
   });
+
+  useEffect(() => {
+    if (categories.length === 0) return;
+    const defaultCat = categories.find((c) => c.isActive) ?? categories[0];
+    if (!defaultCat) return;
+    setForm((prev) => {
+      const needsInit = prev.serviceItems.some((it) => !it.categoryId || !it.priority);
+      if (!needsInit) return prev;
+      return {
+        ...prev,
+        serviceItems: prev.serviceItems.map((it) => {
+          const itemCat = (it.categoryId ? categories.find((c) => c.id === it.categoryId) : undefined) ?? defaultCat;
+          return {
+            ...it,
+            categoryId: it.categoryId || itemCat.id,
+            priority: it.priority || itemCat.defaultPriority || itemCat.allowedPriorities?.[0] || 'Medium',
+          };
+        }),
+      };
+    });
+  }, [categories]);
 
   const { data: assets = [] } = useQuery({
     queryKey: ['service-counter-assets'],
@@ -146,17 +169,25 @@ export const ServiceCounterPage: React.FC = () => {
 
   const scFields = {
     showCustomerType: true,
+    showCustomerName: true,
     showCompanyName: true,
     showContactNumber: true,
     showEmailAddress: true,
     showCustomerReference: false,
+    showPickupDate: true,
+    showRequestDescription: true,
     showServiceCategory: true,
+    showServiceAsset: true,
     showServiceSummary: true,
     showServiceDetails: true,
     allowMultipleServiceItems: true,
     showItemQuantity: true,
+    showItemPriority: true,
+    showItemFileLink: true,
     showItemFee: true,
     showDiscount: true,
+    showTotalDue: true,
+    showPaymentMethod: true,
     allowOnlinePayment: true,
     ...(scFormConfig?.serviceCounterFields ?? {}),
   };
@@ -216,6 +247,8 @@ export const ServiceCounterPage: React.FC = () => {
           description: '',
           quantity: 1,
           serviceFee: 0,
+          priority: (defaultCat?.defaultPriority ?? 'Medium') as PriorityLevel,
+          fileLink: '',
           dynamicData: {},
         },
       ],
@@ -285,12 +318,16 @@ export const ServiceCounterPage: React.FC = () => {
         const catAssets = getAssetsForCategory(catId);
         const assetId = it.assetId && catAssets.some((a) => a.id === it.assetId) ? it.assetId : catAssets[0]?.id || '';
         const assetObj = catAssets.find((a) => a.id === assetId);
-        const catName = categories.find((c) => c.id === catId)?.name || 'General Service';
+        const catObj = categories.find((c) => c.id === catId);
+        const catName = catObj?.name || 'General Service';
+        const resolvedPriority =
+          it.priority || catObj?.defaultPriority || catObj?.allowedPriorities?.[0] || 'Medium';
         return {
           ...it,
           assetId,
           assetNameSnapshot: assetObj ? `${assetObj.assetTag} — ${assetObj.name}` : it.assetNameSnapshot || '',
           categoryId: catId,
+          priority: resolvedPriority,
           title: it.title.trim() || catName,
           description: it.description.trim() || 'Service Counter Intake',
         };
@@ -299,12 +336,13 @@ export const ServiceCounterPage: React.FC = () => {
       const res = await createServiceCounterTransaction(
         {
           customerType: form.customerType,
-          customerName: form.customerName,
+          customerName: form.customerName.trim() || form.companyName.trim() || 'Walk-in Customer',
           companyName: form.companyName,
           contactNumber: form.contactNumber,
           emailAddress: form.emailAddress,
           pickupDate: form.pickupDate || undefined,
           categoryId: firstItem.categoryId,
+          priority: firstItem.priority,
           title: form.requestTitle.trim() || firstItem.title,
           description: firstItem.description,
           dynamicData: firstItem.dynamicData,
@@ -338,7 +376,7 @@ export const ServiceCounterPage: React.FC = () => {
       });
 
       setIdempotencyKey(crypto.randomUUID());
-      setForm(createInitialForm(categories[0]?.id || ''));
+      setForm(createInitialForm(categories.find((c) => c.isActive) ?? categories[0]));
       await queryClient.invalidateQueries({ queryKey: ['service-counter-tx'] });
       await queryClient.invalidateQueries({ queryKey: ['work-requests'] });
     } catch (err: unknown) {
@@ -375,14 +413,15 @@ export const ServiceCounterPage: React.FC = () => {
       <Grid container spacing={3}>
         <Grid size={{ xs: 12, lg: 7 }}>
           <Card component="form" onSubmit={handleSubmit}>
-            <CardContent sx={{ p: 3, display: 'flex', flexDirection: 'column', gap: 2.5 }}>
-              <Typography variant="h6" fontWeight={700}>
+            <CardContent sx={{ p: 2.5, display: 'flex', flexDirection: 'column', gap: 2 }}>
+              <Typography variant="subtitle1" fontWeight={700}>
                 1. Walk-In Customer Information
               </Typography>
-              <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr' }, gap: 2 }}>
+              <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr' }, gap: 1.5 }}>
                 {scFields.showCustomerType && (
                   <TextField
                     select
+                    size="small"
                     label="Customer Type"
                     value={form.customerType}
                     onChange={(e) => setForm({ ...form, customerType: e.target.value as 'Individual' | 'Company' })}
@@ -391,14 +430,18 @@ export const ServiceCounterPage: React.FC = () => {
                     <MenuItem value="Company">Company</MenuItem>
                   </TextField>
                 )}
-                <TextField
-                  label="Customer Name"
-                  required
-                  value={form.customerName}
-                  onChange={(e) => setForm({ ...form, customerName: e.target.value })}
-                />
+                {scFields.showCustomerName && (
+                  <TextField
+                    size="small"
+                    label="Customer Name"
+                    required
+                    value={form.customerName}
+                    onChange={(e) => setForm({ ...form, customerName: e.target.value })}
+                  />
+                )}
                 {scFields.showCompanyName && form.customerType === 'Company' && (
                   <TextField
+                    size="small"
                     label="Company Name"
                     required
                     value={form.companyName}
@@ -407,6 +450,7 @@ export const ServiceCounterPage: React.FC = () => {
                 )}
                 {scFields.showContactNumber && (
                   <MaskedPhoneField
+                    size="small"
                     label="Mobile / Contact Number"
                     required
                     value={form.contactNumber}
@@ -415,6 +459,7 @@ export const ServiceCounterPage: React.FC = () => {
                 )}
                 {scFields.showEmailAddress && (
                   <EmailField
+                    size="small"
                     label="Email Address (Optional)"
                     value={form.emailAddress}
                     onChange={(val) => setForm({ ...form, emailAddress: val })}
@@ -422,38 +467,47 @@ export const ServiceCounterPage: React.FC = () => {
                 )}
                 {scFields.showCustomerReference && (
                   <TextField
+                    size="small"
                     label="Customer Reference Number"
                     value={form.customerReferenceNumber}
                     onChange={(e) => setForm({ ...form, customerReferenceNumber: e.target.value })}
                   />
                 )}
-                <TextField
-                  label="Pick-up Date"
-                  type="date"
-                  InputLabelProps={{ shrink: true }}
-                  value={form.pickupDate}
-                  onChange={(e) => setForm({ ...form, pickupDate: e.target.value })}
-                />
+                {scFields.showPickupDate && (
+                  <TextField
+                    size="small"
+                    label="Pick-up Date"
+                    type="date"
+                    InputLabelProps={{ shrink: true }}
+                    value={form.pickupDate}
+                    onChange={(e) => setForm({ ...form, pickupDate: e.target.value })}
+                  />
+                )}
               </Box>
+
+              {scFields.showRequestDescription && (
+                <TextField
+                  size="small"
+                  label="Description"
+                  placeholder="Overall service / request description"
+                  value={form.requestTitle}
+                  onChange={(e) => setForm({ ...form, requestTitle: e.target.value })}
+                  multiline
+                  rows={2}
+                  fullWidth
+                />
+              )}
 
               <Divider />
 
-              <Typography variant="h6" fontWeight={700}>
+              <Typography variant="subtitle1" fontWeight={700}>
                 2. Service Request Details (Shared Form Config)
               </Typography>
-
-              <TextField
-                label="Title"
-                placeholder="Overall service / request title (e.g. Walk-in Repair)"
-                value={form.requestTitle}
-                onChange={(e) => setForm({ ...form, requestTitle: e.target.value })}
-                fullWidth
-              />
 
               {form.serviceItems.map((item, idx) => (
                 <Box
                   key={item.id}
-                  sx={{ p: 2, borderRadius: 2, border: '1px solid', borderColor: 'divider', display: 'flex', flexDirection: 'column', gap: 2 }}
+                  sx={{ p: 1.5, borderRadius: 2, border: '1px solid', borderColor: 'divider', display: 'flex', flexDirection: 'column', gap: 1.5 }}
                 >
                   <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                     <Typography variant="subtitle2" fontWeight={700} color="primary">
@@ -466,7 +520,7 @@ export const ServiceCounterPage: React.FC = () => {
                     )}
                   </Box>
 
-                  {(scFields.showServiceCategory || scFields.showItemQuantity || scFields.showItemFee) && (() => {
+                  {(scFields.showServiceCategory || scFields.showServiceAsset || scFields.showItemQuantity || scFields.showItemFee) && (() => {
                     const effectiveCatId = item.categoryId || categories.find((c) => c.isActive)?.id || '';
                     const catAssets = getAssetsForCategory(effectiveCatId);
                     const effectiveAssetId =
@@ -479,62 +533,66 @@ export const ServiceCounterPage: React.FC = () => {
                           display: 'grid',
                           gridTemplateColumns: {
                             xs: '1fr',
-                            sm: scFields.showServiceCategory ? '1fr 1fr' : '1fr',
+                            sm: scFields.showServiceCategory || scFields.showServiceAsset ? '1fr 1fr' : '1fr',
                           },
-                          gap: 2,
+                          gap: 1.5,
                         }}
                       >
                         {scFields.showServiceCategory && (
-                          <>
-                            <SearchableSelect
-                              label={workCategorySingular}
-                              value={effectiveCatId}
-                              options={categories
-                                .filter((c) => c.isActive)
-                                .map((c) => ({
-                                  id: c.id,
-                                  label: c.name,
-                                  secondary: c.description || undefined,
-                                }))}
-                              onChange={(nextCatId) => {
-                                const nextAssets = getAssetsForCategory(nextCatId);
-                                const firstA = nextAssets[0];
-                                updateServiceItem(item.id, {
-                                  categoryId: nextCatId,
-                                  assetId: firstA?.id ?? '',
-                                  assetNameSnapshot: firstA ? `${firstA.assetTag} — ${firstA.name}` : '',
-                                });
-                              }}
-                              required
-                            />
-
-                            <SearchableSelect
-                              label={assetSingular}
-                              value={effectiveAssetId}
-                              options={catAssets.map((a) => ({
-                                id: a.id,
-                                label: `${a.assetTag} — ${a.name}`,
-                                secondary: [a.locationName, a.serialNumber].filter(Boolean).join(' • ') || undefined,
+                          <SearchableSelect
+                            size="small"
+                            label={workCategorySingular}
+                            value={effectiveCatId}
+                            options={categories
+                              .filter((c) => c.isActive)
+                              .map((c) => ({
+                                id: c.id,
+                                label: c.name,
+                                secondary: c.description || undefined,
                               }))}
-                              onChange={(nextAssetId) => {
-                                const assetObj = catAssets.find((a) => a.id === nextAssetId);
-                                updateServiceItem(item.id, {
-                                  categoryId: effectiveCatId,
-                                  assetId: nextAssetId,
-                                  assetNameSnapshot: assetObj ? `${assetObj.assetTag} — ${assetObj.name}` : '',
-                                });
-                              }}
-                              disabled={catAssets.length === 0}
-                              helperText={
-                                catAssets.length === 0
-                                  ? `No ${assetPlural.toLowerCase()} assigned to this ${workCategorySingular}`
-                                  : undefined
-                              }
-                            />
-                          </>
+                            onChange={(nextCatId) => {
+                              const nextCat = categories.find((c) => c.id === nextCatId);
+                              const nextAssets = getAssetsForCategory(nextCatId);
+                              const firstA = nextAssets[0];
+                              updateServiceItem(item.id, {
+                                categoryId: nextCatId,
+                                assetId: firstA?.id ?? '',
+                                assetNameSnapshot: firstA ? `${firstA.assetTag} — ${firstA.name}` : '',
+                                priority: nextCat?.defaultPriority ?? 'Medium',
+                              });
+                            }}
+                            required
+                          />
+                        )}
+                        {scFields.showServiceAsset && (
+                          <SearchableSelect
+                            size="small"
+                            label={assetSingular}
+                            value={effectiveAssetId}
+                            options={catAssets.map((a) => ({
+                              id: a.id,
+                              label: `${a.assetTag} — ${a.name}`,
+                              secondary: [a.locationName, a.serialNumber].filter(Boolean).join(' • ') || undefined,
+                            }))}
+                            onChange={(nextAssetId) => {
+                              const assetObj = catAssets.find((a) => a.id === nextAssetId);
+                              updateServiceItem(item.id, {
+                                categoryId: effectiveCatId,
+                                assetId: nextAssetId,
+                                assetNameSnapshot: assetObj ? `${assetObj.assetTag} — ${assetObj.name}` : '',
+                              });
+                            }}
+                            disabled={catAssets.length === 0}
+                            helperText={
+                              catAssets.length === 0
+                                ? `No ${assetPlural.toLowerCase()} assigned to this ${workCategorySingular}`
+                                : undefined
+                            }
+                          />
                         )}
                         {scFields.showItemQuantity && (
                           <TextField
+                            size="small"
                             label="Quantity"
                             type="number"
                             inputProps={{ min: 1, step: 1 }}
@@ -549,6 +607,7 @@ export const ServiceCounterPage: React.FC = () => {
                         )}
                         {scFields.showItemFee && (
                           <MoneyField
+                            size="small"
                             label="Item Fee"
                             value={item.serviceFee}
                             onChange={(val) => updateServiceItem(item.id, { serviceFee: val })}
@@ -560,14 +619,58 @@ export const ServiceCounterPage: React.FC = () => {
 
                   {scFields.showServiceSummary && (
                     <TextField
+                      size="small"
                       label="Service Summary / Title"
                       required
                       value={item.title}
                       onChange={(e) => updateServiceItem(item.id, { title: e.target.value })}
                     />
                   )}
+                  {(scFields.showItemPriority || scFields.showItemFileLink) && (
+                    <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: scFields.showItemPriority && scFields.showItemFileLink ? '1fr 2fr' : '1fr' }, gap: 1.5 }}>
+                      {scFields.showItemPriority && (() => {
+                        const activeCatId =
+                          item.categoryId || categories.find((x) => x.isActive)?.id || categories[0]?.id;
+                        const activeCat = categories.find((c) => c.id === activeCatId);
+                        const priorityOptions =
+                          activeCat?.allowedPriorities && activeCat.allowedPriorities.length > 0
+                            ? activeCat.allowedPriorities
+                            : (['Low', 'Medium', 'High', 'Critical'] as PriorityLevel[]);
+                        const resolvedPriority = priorityOptions.includes(item.priority)
+                          ? item.priority
+                          : (activeCat?.defaultPriority && priorityOptions.includes(activeCat.defaultPriority)
+                              ? activeCat.defaultPriority
+                              : priorityOptions[0]);
+                        return (
+                          <TextField
+                            select
+                            size="small"
+                            label="Priority"
+                            value={resolvedPriority}
+                            onChange={(e) => updateServiceItem(item.id, { priority: e.target.value as PriorityLevel })}
+                          >
+                            {priorityOptions.map((lvl) => (
+                              <MenuItem key={lvl} value={lvl}>
+                                {lvl}
+                              </MenuItem>
+                            ))}
+                          </TextField>
+                        );
+                      })()}
+                      {scFields.showItemFileLink && (
+                        <TextField
+                          size="small"
+                          label="File Link (Google Drive / Local File Path)"
+                          placeholder="https://drive.google.com/... or \\server\share\file.pdf or C:\..."
+                          value={item.fileLink}
+                          onChange={(e) => updateServiceItem(item.id, { fileLink: e.target.value })}
+                        />
+                      )}
+                    </Box>
+                  )}
                   {scFields.showServiceDetails && (
                     <TextField
+                      size="small"
                       label="Details"
                       required
                       multiline
@@ -594,12 +697,13 @@ export const ServiceCounterPage: React.FC = () => {
 
               <Divider />
 
-              <Typography variant="h6" fontWeight={700}>
+              <Typography variant="subtitle1" fontWeight={700}>
                 3. Fee &amp; Payment
               </Typography>
-              <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr 1fr' }, gap: 2 }}>
+              <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr 1fr' }, gap: 1.5 }}>
                 {scFields.showItemFee && (
                   <MoneyField
+                    size="small"
                     label="Service Fee"
                     value={effectiveServiceFee}
                     InputProps={{ readOnly: form.serviceItems.length > 1 || computedItemsFee > 0 }}
@@ -608,47 +712,56 @@ export const ServiceCounterPage: React.FC = () => {
                 )}
                 {scFields.showDiscount && (
                   <MoneyField
+                    size="small"
                     label="Discount"
                     value={form.discount}
                     onChange={(val) => setForm({ ...form, discount: val })}
                   />
                 )}
-                <TextField
-                  label="Total Due"
-                  value={formatMoney(totalAmount, currency)}
-                  InputProps={{ readOnly: true }}
-                />
-              </Box>
-
-              <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr' }, gap: 2 }}>
-                <TextField
-                  select
-                  label="Payment Method"
-                  value={form.paymentMethod}
-                  onChange={(e) => setForm({ ...form, paymentMethod: e.target.value as PaymentMethod })}
-                >
-                  <MenuItem value="Cash">Cash (Always Available)</MenuItem>
-                  {scFields.allowOnlinePayment && (
-                    <MenuItem value="Online Payment" disabled={!onlinePaymentEnabled}>
-                      Online Payment {!onlinePaymentEnabled ? '(No Active Gateway)' : ''}
-                    </MenuItem>
-                  )}
-                </TextField>
-
-                {form.paymentMethod === 'Cash' ? (
-                  <MoneyField
-                    label="Cash Received"
-                    value={form.amountReceived}
-                    onChange={(val) => setForm({ ...form, amountReceived: val })}
-                  />
-                ) : (
+                {scFields.showTotalDue && (
                   <TextField
-                    label="Gateway Reference"
-                    value={form.paymentReference}
-                    onChange={(e) => setForm({ ...form, paymentReference: e.target.value })}
+                    size="small"
+                    label="Total Due"
+                    value={formatMoney(totalAmount, currency)}
+                    InputProps={{ readOnly: true }}
                   />
                 )}
               </Box>
+
+              {scFields.showPaymentMethod && (
+                <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr' }, gap: 1.5 }}>
+                  <TextField
+                    select
+                    size="small"
+                    label="Payment Method"
+                    value={form.paymentMethod}
+                    onChange={(e) => setForm({ ...form, paymentMethod: e.target.value as PaymentMethod })}
+                  >
+                    <MenuItem value="Cash">Cash (Always Available)</MenuItem>
+                    {scFields.allowOnlinePayment && (
+                      <MenuItem value="Online Payment" disabled={!onlinePaymentEnabled}>
+                        Online Payment {!onlinePaymentEnabled ? '(No Active Gateway)' : ''}
+                      </MenuItem>
+                    )}
+                  </TextField>
+
+                  {form.paymentMethod === 'Cash' ? (
+                    <MoneyField
+                      size="small"
+                      label="Cash Received"
+                      value={form.amountReceived}
+                      onChange={(val) => setForm({ ...form, amountReceived: val })}
+                    />
+                  ) : (
+                    <TextField
+                      size="small"
+                      label="Gateway Reference"
+                      value={form.paymentReference}
+                      onChange={(e) => setForm({ ...form, paymentReference: e.target.value })}
+                    />
+                  )}
+                </Box>
+              )}
 
               <Button
                 type="submit"

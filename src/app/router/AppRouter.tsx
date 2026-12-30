@@ -15,6 +15,9 @@ import { WorkOrderDetailPage } from '@/modules/work-orders/WorkOrderDetailPage';
 import { ServiceCounterPage } from '@/modules/service-counter/ServiceCounterPage';
 import { ApprovalsPage } from '@/modules/approvals/ApprovalsPage';
 import { ApprovalRulesPage } from '@/modules/approvals/ApprovalRulesPage';
+import { WorkflowDesignerPage } from '@/modules/approvals/WorkflowDesignerPage';
+import { CategoryApprovalDesignerPage } from '@/modules/approvals/CategoryApprovalDesignerPage';
+import { WorkflowMonitoringPage } from '@/modules/approvals/WorkflowMonitoringPage';
 import { AssetsPage } from '@/modules/assets/AssetsPage';
 import { CommunicationsPage } from '@/modules/communications/CommunicationsPage';
 import { RetentionGovernancePage } from '@/modules/communications/RetentionGovernancePage';
@@ -162,6 +165,30 @@ export const AppRouter: React.FC = () => {
             element={
               <ProtectedRoute module="workflow_management" feature="approval_rules">
                 <ApprovalRulesPage />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="workflow/designer"
+            element={
+              <ProtectedRoute module="workflow_management" feature="workflow_designer">
+                <WorkflowDesignerPage />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="workflow/approvals"
+            element={
+              <ProtectedRoute module="workflow_management" feature="approval_rules">
+                <CategoryApprovalDesignerPage />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="workflow/monitoring"
+            element={
+              <ProtectedRoute module="workflow_management" feature="workflow_monitoring">
+                <WorkflowMonitoringPage />
               </ProtectedRoute>
             }
           />

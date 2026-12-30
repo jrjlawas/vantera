@@ -94,17 +94,25 @@ export interface WorkOrderStatusOption {
 
 export interface ServiceCounterFieldConfig {
   showCustomerType: boolean;
+  showCustomerName?: boolean;
   showCompanyName: boolean;
   showContactNumber: boolean;
   showEmailAddress: boolean;
   showCustomerReference: boolean;
+  showPickupDate?: boolean;
+  showRequestDescription?: boolean;
   showServiceCategory: boolean;
+  showServiceAsset?: boolean;
   showServiceSummary: boolean;
   showServiceDetails: boolean;
   allowMultipleServiceItems: boolean;
   showItemQuantity?: boolean;
+  showItemPriority?: boolean;
+  showItemFileLink?: boolean;
   showItemFee: boolean;
   showDiscount: boolean;
+  showTotalDue?: boolean;
+  showPaymentMethod?: boolean;
   allowOnlinePayment: boolean;
 }
 

@@ -14,10 +14,10 @@ import {
   TextField,
   Typography,
 } from '@mui/material';
-import { DeleteSweep, Save, Upload } from '@mui/icons-material';
+import { DeleteSweep, PersonRemove, Save, Upload } from '@mui/icons-material';
 import { useQueryClient } from '@tanstack/react-query';
 import { saveBusinessProfile } from '@/services/operations/adminService';
-import { resetOperationalData } from '@/services/operations/workService';
+import { resetNonAdminUsers, resetOperationalData } from '@/services/operations/workService';
 import { LoadingOverlay } from '@/components/feedback/LoadingOverlay';
 import { COUNTRY_PHONE_CONFIGS } from '@/utils/phoneMask';
 import { useAuthStore } from '@/stores/authStore';
@@ -71,6 +71,9 @@ export const BusinessInfoPage: React.FC = () => {
   const [cleanupOpen, setCleanupOpen] = useState(false);
   const [cleanupConfirmText, setCleanupConfirmText] = useState('');
   const [cleaningUp, setCleaningUp] = useState(false);
+  const [userResetOpen, setUserResetOpen] = useState(false);
+  const [userResetConfirmText, setUserResetConfirmText] = useState('');
+  const [resettingUsers, setResettingUsers] = useState(false);
 
   useEffect(() => {
     setName(businessProfile.businessName);
@@ -178,6 +181,26 @@ export const BusinessInfoPage: React.FC = () => {
       setError(err instanceof Error ? err.message : 'Failed to clean up operational data.');
     } finally {
       setCleaningUp(false);
+    }
+  };
+
+  const handleResetUsers = async () => {
+    if (!profile || userResetConfirmText.trim().toUpperCase() !== 'RESET USERS') return;
+    setError(null);
+    setSuccess(null);
+    setResettingUsers(true);
+    try {
+      const res = await resetNonAdminUsers(profile, canCleanup);
+      await queryClient.invalidateQueries({ queryKey: ['users'] });
+      setUserResetOpen(false);
+      setUserResetConfirmText('');
+      setSuccess(
+        `User reset complete. Deleted ${res.deletedUsersCount} user(s); Platform Super Administrator account(s) were preserved.`,
+      );
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to reset users.');
+    } finally {
+      setResettingUsers(false);
     }
   };
 
@@ -399,7 +422,18 @@ export const BusinessInfoPage: React.FC = () => {
               Transactions, Public Tracking Tokens, and reset sequence numbering back to 000001. Users, Roles,
               Departments, Categories, Approval Rules, Form Configurations, and Branding are preserved.
             </Typography>
-            <Box sx={{ display: 'flex', justifyContent: 'flex-end', mt: 1 }}>
+            <Box sx={{ display: 'flex', justifyContent: 'flex-end', flexWrap: 'wrap', gap: 1.5, mt: 1 }}>
+              <Button
+                variant="outlined"
+                color="error"
+                startIcon={<PersonRemove />}
+                onClick={() => {
+                  setUserResetConfirmText('');
+                  setUserResetOpen(true);
+                }}
+              >
+                Reset Users (Keep Super Admin)
+              </Button>
               <Button
                 variant="outlined"
                 color="error"
@@ -447,7 +481,39 @@ export const BusinessInfoPage: React.FC = () => {
         </DialogActions>
       </Dialog>
 
+      <Dialog open={userResetOpen} onClose={() => !resettingUsers && setUserResetOpen(false)} maxWidth="xs" fullWidth>
+        <DialogTitle color="error.main">Confirm User Reset</DialogTitle>
+        <DialogContent sx={{ display: 'flex', flexDirection: 'column', gap: 2, pt: '12px !important' }}>
+          <Alert severity="warning">
+            This will permanently delete all user profiles and username mappings except Platform Super Administrator
+            account(s). This action cannot be undone.
+          </Alert>
+          <TextField
+            label='Type "RESET USERS" to confirm'
+            value={userResetConfirmText}
+            onChange={(e) => setUserResetConfirmText(e.target.value)}
+            placeholder="RESET USERS"
+            autoFocus
+            fullWidth
+          />
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setUserResetOpen(false)} disabled={resettingUsers}>
+            Cancel
+          </Button>
+          <Button
+            variant="contained"
+            color="error"
+            onClick={handleResetUsers}
+            disabled={resettingUsers || userResetConfirmText.trim().toUpperCase() !== 'RESET USERS'}
+          >
+            {resettingUsers ? 'Resetting Users...' : 'Confirm User Reset'}
+          </Button>
+        </DialogActions>
+      </Dialog>
+
       <LoadingOverlay open={cleaningUp} message="Resetting Work Requests, Work Orders & Approvals..." />
+      <LoadingOverlay open={resettingUsers} message="Deleting non-Super-Admin users..." />
     </Box>
   );
 };

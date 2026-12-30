@@ -67,7 +67,7 @@ service cloud.firestore {
       allow get: if true;
       allow list: if false;
       allow create: if hasPerm('user_management.users.Create') || isInitialBootstrap();
-      allow update, delete: if hasPerm('user_management.users.Manage');
+      allow update, delete: if hasPerm('user_management.users.Manage') || canResetOperationalData();
     }
 
     // Users
@@ -76,7 +76,9 @@ service cloud.firestore {
       allow create: if hasPerm('user_management.users.Create') || (isInitialBootstrap() && request.auth.uid == uid);
       allow update: if hasPerm('user_management.users.Edit')
         || (isSignedIn() && request.auth.uid == uid && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lastLoginAt', 'status', 'updatedAt']));
-      allow delete: if false;
+      allow delete: if canResetOperationalData()
+        && resource.data.roleId != 'super_admin'
+        && uid != request.auth.uid;
     }
 
     // Invitations
@@ -354,6 +356,82 @@ service cloud.firestore {
     match /notificationLogs/{logId} {
       allow read: if hasPerm('system_settings.notifications.View');
       allow create: if hasPerm('system_settings.notifications.Manage');
+      allow update, delete: if false;
+    }
+
+    // Category-Based Statuses, Workflows, Assignments & Monitoring
+    match /workCategoryStatuses/{statusId} {
+      allow read: if isActiveUser();
+      allow write: if hasPerm('workflow_management.category_statuses.Manage')
+        || hasPerm('work_requests.categories.Manage');
+    }
+
+    match /workCategoryWorkflowVersions/{verId} {
+      allow read: if isActiveUser();
+      allow create: if hasPerm('workflow_management.workflow_designer.Create')
+        || hasPerm('workflow_management.workflow_designer.Manage')
+        || hasPerm('work_requests.categories.Manage');
+      allow update: if (hasPerm('workflow_management.workflow_designer.Edit')
+        || hasPerm('workflow_management.workflow_designer.Manage')
+        || hasPerm('work_requests.categories.Manage'))
+        && (resource.data.state != 'Published' || request.resource.data.state == 'Archived');
+      allow delete: if (hasPerm('workflow_management.workflow_designer.Delete')
+        || hasPerm('workflow_management.workflow_designer.Manage'))
+        && resource.data.state == 'Draft';
+    }
+
+    match /workCategoryApprovalVersions/{verId} {
+      allow read: if isActiveUser();
+      allow create: if hasPerm('workflow_management.approval_rules.Create')
+        || hasPerm('workflow_management.approval_rules.Manage')
+        || hasPerm('work_requests.categories.Manage');
+      allow update: if (hasPerm('workflow_management.approval_rules.Edit')
+        || hasPerm('workflow_management.approval_rules.Manage')
+        || hasPerm('work_requests.categories.Manage'))
+        && (resource.data.state != 'Published' || request.resource.data.state == 'Archived');
+      allow delete: if (hasPerm('workflow_management.approval_rules.Delete')
+        || hasPerm('workflow_management.approval_rules.Manage'))
+        && resource.data.state == 'Draft';
+    }
+
+    match /workflowAssignmentRules/{ruleId} {
+      allow read: if isActiveUser();
+      allow write: if hasPerm('workflow_management.assignment_rules.Manage')
+        || hasPerm('work_requests.categories.Manage');
+    }
+
+    match /workAssignments/{assignId} {
+      allow read: if isActiveUser();
+      allow create: if isActiveUser();
+      allow update: if hasPerm('work_requests.requests.Assign')
+        || hasPerm('work_orders.orders.Assign')
+        || hasPerm('workflow_management.assignment_rules.Manage');
+      allow delete: if canResetOperationalData();
+    }
+
+    match /workWorkflowInstances/{instId} {
+      allow read: if isActiveUser();
+      allow create: if isActiveUser();
+      allow update: if isActiveUser();
+      allow delete: if canResetOperationalData();
+    }
+
+    match /workWorkflowHistory/{histId} {
+      allow read: if isActiveUser();
+      allow create: if isActiveUser();
+      allow update, delete: if false;
+    }
+
+    match /workDelegations/{delId} {
+      allow read: if isActiveUser();
+      allow create: if isActiveUser();
+      allow update: if isActiveUser() && (resource.data.fromUid == request.auth.uid || isSuperAdmin());
+      allow delete: if canResetOperationalData();
+    }
+
+    match /workflowEscalations/{escId} {
+      allow read: if isActiveUser();
+      allow create: if isActiveUser();
       allow update, delete: if false;
     }
   }

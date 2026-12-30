@@ -1,9 +1,11 @@
 import React from 'react';
 import { Box, Card, CardActionArea, CardContent, Grid2 as Grid, Typography } from '@mui/material';
 import {
+  AccountTree,
   Category,
   Rule,
   DynamicForm,
+  MonitorHeart,
   Payment,
   Notifications,
   Policy,
@@ -28,11 +30,35 @@ interface SettingCard {
 const SETTING_CARDS: SettingCard[] = [
   {
     title: 'Work Categories',
-    description: 'Configure request categories, subcategories, and Work Order policies.',
+    description: 'Configure request categories, category-specific statuses, personnel, and policies.',
     path: '/work-categories',
     icon: <Category color="primary" />,
     module: 'work_requests',
     feature: 'categories',
+  },
+  {
+    title: 'Visual Workflow Builder',
+    description: 'Design versioned operational workflows, conditional transitions, and SLAs per category.',
+    path: '/workflow/designer',
+    icon: <AccountTree color="primary" />,
+    module: 'workflow_management',
+    feature: 'workflow_designer',
+  },
+  {
+    title: 'Category Approval Designer',
+    description: 'Configure multi-level, parallel/sequential, and conditional approval workflows.',
+    path: '/workflow/approvals',
+    icon: <Rule color="primary" />,
+    module: 'workflow_management',
+    feature: 'approval_rules',
+  },
+  {
+    title: 'Workflow Monitoring',
+    description: 'Monitor ongoing workflows, SLA breaches, version migrations, and config history.',
+    path: '/workflow/monitoring',
+    icon: <MonitorHeart color="primary" />,
+    module: 'workflow_management',
+    feature: 'workflow_monitoring',
   },
   {
     title: 'Approval Rules',

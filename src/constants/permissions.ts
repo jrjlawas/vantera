@@ -87,6 +87,10 @@ export const PERMISSION_CATALOG: ModulePermissionDefinition[] = [
     module: 'workflow_management',
     label: 'Workflow Management',
     features: [
+      { feature: 'category_statuses', label: 'Category Statuses', actions: ['View', 'Create', 'Edit', 'Delete', 'Manage'] },
+      { feature: 'workflow_designer', label: 'Workflow Designer & Publishing', actions: ['View', 'Create', 'Edit', 'Delete', 'Manage'] },
+      { feature: 'assignment_rules', label: 'Personnel Assignment Rules', actions: ['View', 'Create', 'Edit', 'Delete', 'Manage'] },
+      { feature: 'workflow_monitoring', label: 'Workflow Monitoring & History', actions: ['View', 'Manage', 'Export'] },
       { feature: 'approval_rules', label: 'Approval Rules & Workflows', actions: ['View', 'Create', 'Edit', 'Delete', 'Manage'] },
       { feature: 'dynamic_fields', label: 'Dynamic Fields & Forms', actions: ['View', 'Create', 'Edit', 'Delete', 'Manage'] },
       { feature: 'configure_fields', label: 'Configure Fields & Statuses', actions: ['View', 'Edit', 'Manage'] },

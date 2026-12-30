@@ -15,6 +15,7 @@ import { db } from '@/services/firebase/config';
 import { UserProfile } from '@/types/auth';
 import { PaymentMethod, PriorityLevel, ServiceRequestItem, WorkOrderStatus } from '@/types/work';
 import { generateRandomToken, generateSequenceNumber, recordAuditLog, sha256Hex } from './auditService';
+import { initializeWorkflowInstance } from './workflowEngineService';
 
 function maskName(name: string): string {
   return name
@@ -189,6 +190,27 @@ export async function submitWorkRequest(
   // Automatically evaluate Work Category approval policy
   await evaluateApprovalForWorkRequest(reqRef.id, actor).catch((err) => {
     console.error('Approval evaluation failed for Work Request:', reqRef.id, err);
+  });
+
+  // Initialize category-specific operational workflow if published
+  await initializeWorkflowInstance(
+    {
+      recordType: 'workRequest',
+      recordId: reqRef.id,
+      recordNumber: requestNumber,
+      categoryId: input.categoryId,
+      context: {
+        categoryId: input.categoryId,
+        priority: input.priority,
+        requesterDepartmentId: actor.departmentId,
+        estimatedCost: input.estimatedCost,
+        assetId: input.assetId,
+        customFields: input.dynamicData,
+      },
+    },
+    actor,
+  ).catch((err) => {
+    console.error('Workflow initialization skipped/failed:', err);
   });
 
   return { id: reqRef.id, requestNumber, publicTrackingToken: rawToken };
@@ -1152,6 +1174,26 @@ export async function createWorkOrder(
     description: `Created Work Order ${workOrderNumber} (${input.source})`,
   });
 
+  // Initialize category-specific operational workflow if published
+  await initializeWorkflowInstance(
+    {
+      recordType: 'workOrder',
+      recordId: woRef.id,
+      recordNumber: workOrderNumber,
+      categoryId: input.categoryId,
+      context: {
+        categoryId: input.categoryId,
+        priority: input.priority,
+        requesterDepartmentId: actor.departmentId,
+        assetId: input.assetId,
+        customFields: input.dynamicData,
+      },
+    },
+    actor,
+  ).catch((err) => {
+    console.error('WO workflow initialization skipped/failed:', err);
+  });
+
   return { id: woRef.id, workOrderNumber };
 }
 
@@ -1213,6 +1255,7 @@ export async function createServiceCounterTransaction(
     emailAddress?: string;
     pickupDate?: string;
     categoryId: string;
+    priority?: PriorityLevel;
     title: string;
     description: string;
     dynamicData: Record<string, unknown>;
@@ -1223,6 +1266,8 @@ export async function createServiceCounterTransaction(
       description: string;
       serviceFee?: number;
       quantity?: number;
+      priority?: PriorityLevel;
+      fileLink?: string;
       assetId?: string;
       assetNameSnapshot?: string;
       dynamicData: Record<string, unknown>;
@@ -1277,6 +1322,8 @@ export async function createServiceCounterTransaction(
         description: item.description.trim(),
         serviceFee: Number(item.serviceFee ?? 0),
         quantity: Number(item.quantity ?? 1),
+        ...(item.priority ? { priority: item.priority } : {}),
+        ...(item.fileLink?.trim() ? { fileLink: item.fileLink.trim() } : {}),
         ...(item.assetId ? { assetId: item.assetId } : {}),
         ...(item.assetNameSnapshot ? { assetNameSnapshot: item.assetNameSnapshot } : {}),
         dynamicData: item.dynamicData ?? {},
@@ -1328,7 +1375,7 @@ export async function createServiceCounterTransaction(
     description: resolvedItems[0].description || input.description,
     categoryId: resolvedItems[0].categoryId || input.categoryId,
     categoryName: resolvedItems[0].categoryName || categoryName,
-    priority: 'Medium',
+    priority: input.priority || resolvedItems[0]?.priority || 'Medium',
     status: 'Submitted',
     source: 'Service Counter',
     requesterName: input.customerName,
@@ -1436,6 +1483,26 @@ export async function createServiceCounterTransaction(
   // Automatically evaluate Work Category approval policy (System Auto-Approval or Sequential)
   await evaluateApprovalForWorkRequest(wrRef.id, actor).catch((err) => {
     console.error('Approval evaluation failed for Service Counter Work Request:', wrRef.id, err);
+  });
+
+  // Initialize category-specific operational workflow if published
+  await initializeWorkflowInstance(
+    {
+      recordType: 'workRequest',
+      recordId: wrRef.id,
+      recordNumber: requestNumber,
+      categoryId: resolvedItems[0].categoryId,
+      context: {
+        categoryId: resolvedItems[0].categoryId,
+        priority: 'Medium',
+        requesterDepartmentId: actor.departmentId,
+        estimatedCost: totalAmount,
+        assetId: resolvedItems[0].assetId,
+      },
+    },
+    actor,
+  ).catch((err) => {
+    console.error('Service Counter workflow initialization skipped/failed:', err);
   });
 
   return {
@@ -2026,4 +2093,46 @@ export async function resetOperationalData(
   });
 
   return { totalDeleted, breakdown };
+}
+
+export async function resetNonAdminUsers(
+  actor: UserProfile,
+  hasExplicitPermission = false,
+): Promise<{ deletedUsersCount: number }> {
+  if (actor.roleId !== 'super_admin' && !hasExplicitPermission) {
+    throw new Error('Only Platform Super Administrator can reset users by default.');
+  }
+
+  const usersSnap = await getDocs(collection(db, 'users'));
+  const targets = usersSnap.docs.filter((d) => {
+    const data = d.data();
+    return d.id !== actor.uid && data.roleId !== 'super_admin';
+  });
+
+  for (let i = 0; i < targets.length; i += 200) {
+    const chunk = targets.slice(i, i + 200);
+    const batch = writeBatch(db);
+    for (const userDoc of chunk) {
+      batch.delete(userDoc.ref);
+      const uname = String(userDoc.data()?.username ?? '').trim().toLowerCase();
+      if (uname) {
+        batch.delete(doc(db, 'usernames', uname));
+      }
+    }
+    await batch.commit();
+  }
+
+  await recordAuditLog({
+    actorUid: actor.uid,
+    actorName: `${actor.firstName} ${actor.lastName}`,
+    action: 'RESET_USERS',
+    module: 'System Settings',
+    feature: 'Business Information',
+    targetRecordId: 'users_reset',
+    targetDisplayName: 'Non-Super-Admin Users',
+    description: `Deleted ${targets.length} user(s) while preserving Platform Super Administrator account(s).`,
+    newValues: { deletedUsersCount: targets.length },
+  });
+
+  return { deletedUsersCount: targets.length };
 }

@@ -77,17 +77,25 @@ const DEFAULT_WO_STATUSES: WorkOrderStatusOption[] = [
 
 const DEFAULT_SC_FIELDS: ServiceCounterFieldConfig = {
   showCustomerType: true,
+  showCustomerName: true,
   showCompanyName: true,
   showContactNumber: true,
   showEmailAddress: true,
   showCustomerReference: false,
+  showPickupDate: true,
+  showRequestDescription: true,
   showServiceCategory: true,
+  showServiceAsset: true,
   showServiceSummary: true,
   showServiceDetails: true,
   allowMultipleServiceItems: true,
   showItemQuantity: true,
+  showItemPriority: true,
+  showItemFileLink: true,
   showItemFee: true,
   showDiscount: true,
+  showTotalDue: true,
+  showPaymentMethod: true,
   allowOnlinePayment: true,
 };
 
@@ -781,6 +789,16 @@ export const DynamicFieldsAdminPage: React.FC = () => {
               <FormControlLabel
                 control={
                   <Switch
+                    checked={scFields.showCustomerName ?? true}
+                    disabled={!canManageForms}
+                    onChange={(e) => setScFields({ ...scFields, showCustomerName: e.target.checked })}
+                  />
+                }
+                label="Customer Name"
+              />
+              <FormControlLabel
+                control={
+                  <Switch
                     checked={scFields.showCompanyName}
                     disabled={!canManageForms}
                     onChange={(e) => setScFields({ ...scFields, showCompanyName: e.target.checked })}
@@ -818,6 +836,26 @@ export const DynamicFieldsAdminPage: React.FC = () => {
                 }
                 label="Customer Reference Number"
               />
+              <FormControlLabel
+                control={
+                  <Switch
+                    checked={scFields.showPickupDate ?? true}
+                    disabled={!canManageForms}
+                    onChange={(e) => setScFields({ ...scFields, showPickupDate: e.target.checked })}
+                  />
+                }
+                label="Pick-up Date"
+              />
+              <FormControlLabel
+                control={
+                  <Switch
+                    checked={scFields.showRequestDescription ?? true}
+                    disabled={!canManageForms}
+                    onChange={(e) => setScFields({ ...scFields, showRequestDescription: e.target.checked })}
+                  />
+                }
+                label="Overall Description"
+              />
             </Box>
 
             <Divider />
@@ -839,12 +877,42 @@ export const DynamicFieldsAdminPage: React.FC = () => {
               <FormControlLabel
                 control={
                   <Switch
+                    checked={scFields.showServiceAsset ?? true}
+                    disabled={!canManageForms}
+                    onChange={(e) => setScFields({ ...scFields, showServiceAsset: e.target.checked })}
+                  />
+                }
+                label="Product / Asset"
+              />
+              <FormControlLabel
+                control={
+                  <Switch
                     checked={scFields.showServiceSummary}
                     disabled={!canManageForms}
                     onChange={(e) => setScFields({ ...scFields, showServiceSummary: e.target.checked })}
                   />
                 }
                 label="Service Summary / Title"
+              />
+              <FormControlLabel
+                control={
+                  <Switch
+                    checked={scFields.showItemPriority ?? true}
+                    disabled={!canManageForms}
+                    onChange={(e) => setScFields({ ...scFields, showItemPriority: e.target.checked })}
+                  />
+                }
+                label="Priority"
+              />
+              <FormControlLabel
+                control={
+                  <Switch
+                    checked={scFields.showItemFileLink ?? true}
+                    disabled={!canManageForms}
+                    onChange={(e) => setScFields({ ...scFields, showItemFileLink: e.target.checked })}
+                  />
+                }
+                label="File Link (Google Drive / Local Path)"
               />
               <FormControlLabel
                 control={
@@ -903,6 +971,26 @@ export const DynamicFieldsAdminPage: React.FC = () => {
                   />
                 }
                 label="Discount Field"
+              />
+              <FormControlLabel
+                control={
+                  <Switch
+                    checked={scFields.showTotalDue ?? true}
+                    disabled={!canManageForms}
+                    onChange={(e) => setScFields({ ...scFields, showTotalDue: e.target.checked })}
+                  />
+                }
+                label="Total Due Field"
+              />
+              <FormControlLabel
+                control={
+                  <Switch
+                    checked={scFields.showPaymentMethod ?? true}
+                    disabled={!canManageForms}
+                    onChange={(e) => setScFields({ ...scFields, showPaymentMethod: e.target.checked })}
+                  />
+                }
+                label="Payment Method & Reference Fields"
               />
               <FormControlLabel
                 control={

@@ -25,6 +25,7 @@ import {
 } from '@/services/operations/workService';
 import { HalfA4ReceiptDialog, ReceiptViewData } from '@/components/dialogs/HalfA4ReceiptDialog';
 import { LoadingOverlay } from '@/components/feedback/LoadingOverlay';
+import { WorkflowExecutionPanel } from '@/components/common/WorkflowExecutionPanel';
 import { MoneyField } from '@/components/forms/MoneyField';
 import { DynamicFormVersion } from '@/types/dynamicFields';
 import { WorkOrder, WorkOrderStatus } from '@/types/work';
@@ -295,6 +296,27 @@ export const WorkOrderDetailPage: React.FC = () => {
               )}
             </CardContent>
           </Card>
+
+          <WorkflowExecutionPanel
+            recordType="workOrder"
+            recordId={wo.id}
+            recordNumber={wo.workOrderNumber}
+            categoryId={wo.categoryId}
+            workflowInstanceId={wo.workflowInstanceId}
+            evaluationContext={{
+              categoryId: wo.categoryId,
+              priority: wo.priority,
+              requesterDepartmentId: wo.departmentId,
+              estimatedCost: wo.totalCost,
+              actualCost: wo.totalCost,
+              assetId: wo.assetId,
+              customFields: wo.dynamicData,
+            }}
+            canAssign={hasPermission('work_orders', 'orders', 'Assign')}
+            onUpdated={async () => {
+              await queryClient.invalidateQueries({ queryKey: ['work-order-detail', id] });
+            }}
+          />
 
           <Card>
             <CardContent sx={{ p: 3, display: 'flex', flexDirection: 'column', gap: 2 }}>

@@ -29,6 +29,7 @@ import {
 } from '@/services/operations/workService';
 import { HalfA4ReceiptDialog, ReceiptViewData } from '@/components/dialogs/HalfA4ReceiptDialog';
 import { LoadingOverlay } from '@/components/feedback/LoadingOverlay';
+import { WorkflowExecutionPanel } from '@/components/common/WorkflowExecutionPanel';
 import { UserProfile } from '@/types/auth';
 import { WorkRequest } from '@/types/work';
 import { useAuthStore } from '@/stores/authStore';
@@ -521,10 +522,23 @@ export const WorkRequestDetailPage: React.FC = () => {
                           </Box>
                         <Typography variant="caption" color="text.secondary">
                           Category: {item.categoryName}
+                          {item.priority ? ` • Priority: ${item.priority}` : ''}
                           {item.serviceFee || item.estimatedCost
                             ? ` • Fee/Cost: $${Number(item.serviceFee ?? item.estimatedCost ?? 0).toFixed(2)}`
                             : ''}
                         </Typography>
+                        {item.fileLink && (
+                          <Typography variant="caption" color="primary" display="block" sx={{ wordBreak: 'break-all' }}>
+                            File Link:{' '}
+                            {/^https?:\/\//i.test(item.fileLink) ? (
+                              <a href={item.fileLink} target="_blank" rel="noopener noreferrer">
+                                {item.fileLink}
+                              </a>
+                            ) : (
+                              item.fileLink
+                            )}
+                          </Typography>
+                        )}
                         <Typography variant="body2" color="text.secondary">
                           {item.description}
                         </Typography>
@@ -553,6 +567,26 @@ export const WorkRequestDetailPage: React.FC = () => {
               )}
             </CardContent>
           </Card>
+
+          <WorkflowExecutionPanel
+            recordType="workRequest"
+            recordId={wr.id}
+            recordNumber={wr.requestNumber}
+            categoryId={wr.categoryId}
+            workflowInstanceId={wr.workflowInstanceId}
+            evaluationContext={{
+              categoryId: wr.categoryId,
+              priority: wr.priority,
+              requesterDepartmentId: wr.departmentId,
+              assignedDepartmentId: wr.assignedDepartmentId,
+              estimatedCost: wr.estimatedCost,
+              assetId: wr.assetId,
+              approvalResult: wr.approvalStatus,
+              customFields: wr.dynamicData,
+            }}
+            canAssign={hasPermission('work_requests', 'requests', 'Assign')}
+            onUpdated={refreshAll}
+          />
 
           <Card sx={{ mb: 2.5 }}>
             <CardContent sx={{ p: 3, display: 'flex', flexDirection: 'column', gap: 2 }}>

@@ -1,4 +1,7 @@
 import { TimestampLike } from './common';
+import { CategoryNotificationConfig } from './workflow';
+
+export * from './workflow';
 
 export type WorkRequestStatus =
   | 'Draft'
@@ -17,7 +20,7 @@ export type WorkRequestStatus =
 
 export type WorkOrderStatus = string;
 
-export type PriorityLevel = 'Low' | 'Medium' | 'High' | 'Critical';
+export type PriorityLevel = 'Low' | 'Medium' | 'High' | 'Critical' | (string & {});
 
 export type PaymentStatus =
   | 'Unpaid'
@@ -34,11 +37,24 @@ export type PaymentMethod = 'Cash' | 'Online Payment';
 export interface WorkRequestCategory {
   id: string;
   name: string;
+  code?: string;
   description: string;
+  icon?: string;
+  color?: string;
   defaultDepartmentId?: string;
+  defaultTeamId?: string;
+  defaultPersonnelUids?: string[];
+  coordinatorUid?: string;
+  defaultPriority?: PriorityLevel;
+  allowedPriorities?: PriorityLevel[];
   workOrderPolicy: 'Manual' | 'AutomaticAfterApproval' | 'DirectCreation';
   allowDirectWorkRequest?: boolean;
   allowDirectWorkOrder?: boolean;
+  activeWorkflowVersionId?: string;
+  activeWorkflowVersionNumber?: number;
+  activeApprovalVersionId?: string;
+  activeApprovalVersionNumber?: number;
+  notificationConfig?: CategoryNotificationConfig;
   assetIds?: string[];
   isActive: boolean;
   subcategories: { id: string; name: string; isActive: boolean }[];
@@ -53,6 +69,8 @@ export interface ServiceRequestItem {
   estimatedCost?: number;
   serviceFee?: number;
   quantity?: number;
+  priority?: PriorityLevel;
+  fileLink?: string;
   assetId?: string;
   assetNameSnapshot?: string;
   approvalStatus?: 'Pending' | 'Approved' | 'Rejected';
@@ -99,6 +117,12 @@ export interface WorkRequest {
   approvalStatus: 'Not Required' | 'Pending' | 'Partially Approved' | 'Approved' | 'Rejected';
   approvalTag?: string;
   approvalInstanceId?: string;
+  workflowInstanceId?: string;
+  workflowVersionId?: string;
+  workflowVersionNumber?: number;
+  categoryStatusId?: string;
+  categoryStatusCode?: string;
+  assignedPersonnelUids?: string[];
   paymentStatus: PaymentStatus;
   serviceCounterTransactionId?: string;
   linkedWorkOrderId?: string;
@@ -151,6 +175,11 @@ export interface WorkOrder {
   completionNotes?: string;
   verifiedBy?: string;
   verifiedAt?: TimestampLike | string;
+  workflowInstanceId?: string;
+  workflowVersionId?: string;
+  workflowVersionNumber?: number;
+  categoryStatusId?: string;
+  categoryStatusCode?: string;
   createdAt: TimestampLike | string;
   updatedAt: TimestampLike | string;
   createdBy: string;
