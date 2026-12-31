@@ -14,10 +14,10 @@ import {
   TextField,
   Typography,
 } from '@mui/material';
-import { DeleteSweep, PersonRemove, Save, Upload } from '@mui/icons-material';
+import { AdminPanelSettings, DeleteSweep, PersonRemove, Save, Upload } from '@mui/icons-material';
 import { useQueryClient } from '@tanstack/react-query';
 import { saveBusinessProfile } from '@/services/operations/adminService';
-import { resetNonAdminUsers, resetOperationalData } from '@/services/operations/workService';
+import { resetNonAdminRoles, resetNonAdminUsers, resetOperationalData } from '@/services/operations/workService';
 import { LoadingOverlay } from '@/components/feedback/LoadingOverlay';
 import { COUNTRY_PHONE_CONFIGS } from '@/utils/phoneMask';
 import { useAuthStore } from '@/stores/authStore';
@@ -74,6 +74,9 @@ export const BusinessInfoPage: React.FC = () => {
   const [userResetOpen, setUserResetOpen] = useState(false);
   const [userResetConfirmText, setUserResetConfirmText] = useState('');
   const [resettingUsers, setResettingUsers] = useState(false);
+  const [roleResetOpen, setRoleResetOpen] = useState(false);
+  const [roleResetConfirmText, setRoleResetConfirmText] = useState('');
+  const [resettingRoles, setResettingRoles] = useState(false);
 
   useEffect(() => {
     setName(businessProfile.businessName);
@@ -201,6 +204,27 @@ export const BusinessInfoPage: React.FC = () => {
       setError(err instanceof Error ? err.message : 'Failed to reset users.');
     } finally {
       setResettingUsers(false);
+    }
+  };
+
+  const handleResetRoles = async () => {
+    if (!profile || roleResetConfirmText.trim().toUpperCase() !== 'RESET ROLES') return;
+    setError(null);
+    setSuccess(null);
+    setResettingRoles(true);
+    try {
+      const res = await resetNonAdminRoles(profile, canCleanup);
+      await queryClient.invalidateQueries({ queryKey: ['admin-roles'] });
+      await queryClient.invalidateQueries({ queryKey: ['roles-designer'] });
+      setRoleResetOpen(false);
+      setRoleResetConfirmText('');
+      setSuccess(
+        `Role reset complete. Deleted ${res.deletedRolesCount} organization role(s); Platform Super Administrator was preserved.`,
+      );
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to reset roles.');
+    } finally {
+      setResettingRoles(false);
     }
   };
 
@@ -426,6 +450,17 @@ export const BusinessInfoPage: React.FC = () => {
               <Button
                 variant="outlined"
                 color="error"
+                startIcon={<AdminPanelSettings />}
+                onClick={() => {
+                  setRoleResetConfirmText('');
+                  setRoleResetOpen(true);
+                }}
+              >
+                Reset Roles (Keep Super Admin)
+              </Button>
+              <Button
+                variant="outlined"
+                color="error"
                 startIcon={<PersonRemove />}
                 onClick={() => {
                   setUserResetConfirmText('');
@@ -512,8 +547,40 @@ export const BusinessInfoPage: React.FC = () => {
         </DialogActions>
       </Dialog>
 
+      <Dialog open={roleResetOpen} onClose={() => !resettingRoles && setRoleResetOpen(false)} maxWidth="xs" fullWidth>
+        <DialogTitle color="error.main">Confirm Organization Roles Reset</DialogTitle>
+        <DialogContent sx={{ display: 'flex', flexDirection: 'column', gap: 2, pt: '12px !important' }}>
+          <Alert severity="warning">
+            This will permanently delete all Organization Roles except the Platform Super Administrator. This action
+            cannot be undone.
+          </Alert>
+          <TextField
+            label='Type "RESET ROLES" to confirm'
+            value={roleResetConfirmText}
+            onChange={(e) => setRoleResetConfirmText(e.target.value)}
+            placeholder="RESET ROLES"
+            autoFocus
+            fullWidth
+          />
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setRoleResetOpen(false)} disabled={resettingRoles}>
+            Cancel
+          </Button>
+          <Button
+            variant="contained"
+            color="error"
+            onClick={handleResetRoles}
+            disabled={resettingRoles || roleResetConfirmText.trim().toUpperCase() !== 'RESET ROLES'}
+          >
+            {resettingRoles ? 'Resetting Roles...' : 'Confirm Role Reset'}
+          </Button>
+        </DialogActions>
+      </Dialog>
+
       <LoadingOverlay open={cleaningUp} message="Resetting Work Requests, Work Orders & Approvals..." />
       <LoadingOverlay open={resettingUsers} message="Deleting non-Super-Admin users..." />
+      <LoadingOverlay open={resettingRoles} message="Deleting non-Super-Admin organization roles..." />
     </Box>
   );
 };

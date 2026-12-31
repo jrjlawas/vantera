@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import {
   Alert,
   Box,
@@ -8,27 +8,20 @@ import {
   Chip,
   CircularProgress,
   Divider,
-  Grid2 as Grid,
-  MenuItem,
-  Slider,
-  TextField,
+  Tab,
+  Tabs,
   Typography,
 } from '@mui/material';
-import { ArrowBack, OpenInNew, Print, QrCode2, Save } from '@mui/icons-material';
+import { ArrowBack, OpenInNew, Print, QrCode2 } from '@mui/icons-material';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { collection, doc, getDoc, getDocs, limit, query, where } from 'firebase/firestore';
 import { useNavigate, useParams } from 'react-router-dom';
 import { db } from '@/services/firebase/config';
-import {
-  regenerateReceiptForRecord,
-  updateWorkOrderExecution,
-} from '@/services/operations/workService';
+import { regenerateReceiptForRecord } from '@/services/operations/workService';
 import { HalfA4ReceiptDialog, ReceiptViewData } from '@/components/dialogs/HalfA4ReceiptDialog';
 import { LoadingOverlay } from '@/components/feedback/LoadingOverlay';
 import { WorkflowExecutionPanel } from '@/components/common/WorkflowExecutionPanel';
-import { MoneyField } from '@/components/forms/MoneyField';
-import { DynamicFormVersion } from '@/types/dynamicFields';
-import { WorkOrder, WorkOrderStatus } from '@/types/work';
+import { WorkOrder } from '@/types/work';
 import { useAuthStore } from '@/stores/authStore';
 
 export const WorkOrderDetailPage: React.FC = () => {
@@ -36,21 +29,11 @@ export const WorkOrderDetailPage: React.FC = () => {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { profile, hasPermission } = useAuthStore();
-  const canEdit = hasPermission('work_orders', 'orders', 'Edit');
 
   const [receiptData, setReceiptData] = useState<ReceiptViewData | null>(null);
   const [regeneratingReceipt, setRegeneratingReceipt] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
-
-  const [execState, setExecState] = useState({
-    status: 'Open' as WorkOrderStatus,
-    progressPercent: 0,
-    laborTotal: 0,
-    materialsTotal: 0,
-    expensesTotal: 0,
-    completionNotes: '',
-  });
+  const [activeTab, setActiveTab] = useState(0);
 
   const { data: wo, isLoading } = useQuery({
     queryKey: ['work-order-detail', id],
@@ -61,27 +44,6 @@ export const WorkOrderDetailPage: React.FC = () => {
     },
     enabled: Boolean(id),
   });
-
-  const { data: woFormConfig } = useQuery({
-    queryKey: ['work-order-form-config'],
-    queryFn: async () => {
-      const snap = await getDoc(doc(db, 'dynamicFormVersions', 'work_orders_default'));
-      return snap.exists() ? (snap.data() as DynamicFormVersion) : null;
-    },
-  });
-
-  useEffect(() => {
-    if (wo) {
-      setExecState({
-        status: wo.status,
-        progressPercent: wo.progressPercent ?? 0,
-        laborTotal: wo.laborTotal ?? 0,
-        materialsTotal: wo.materialsTotal ?? 0,
-        expensesTotal: wo.expensesTotal ?? 0,
-        completionNotes: wo.completionNotes ?? '',
-      });
-    }
-  }, [wo]);
 
   const { data: woLogs = [] } = useQuery({
     queryKey: ['work-order-history', id],
@@ -128,23 +90,6 @@ export const WorkOrderDetailPage: React.FC = () => {
     },
     enabled: Boolean(id),
   });
-
-  const handleUpdateExecution = async () => {
-    if (!wo || !profile) return;
-    setActionError(null);
-    setSaving(true);
-    try {
-      await updateWorkOrderExecution({ workOrderId: wo.id, ...execState }, profile);
-      await queryClient.invalidateQueries({ queryKey: ['work-order-detail', id] });
-      await queryClient.invalidateQueries({ queryKey: ['work-order-history', id] });
-      await queryClient.invalidateQueries({ queryKey: ['work-order-audit', id] });
-      await queryClient.invalidateQueries({ queryKey: ['work-orders'] });
-    } catch (err: unknown) {
-      setActionError(err instanceof Error ? err.message : 'Failed to update execution.');
-    } finally {
-      setSaving(false);
-    }
-  };
 
   if (isLoading) {
     return (
@@ -239,8 +184,15 @@ export const WorkOrderDetailPage: React.FC = () => {
 
       {actionError && <Alert severity="error">{actionError}</Alert>}
 
-      <Grid container spacing={2.5}>
-        <Grid size={{ xs: 12, lg: 7 }}>
+      <Box sx={{ borderBottom: 1, borderColor: 'divider' }}>
+        <Tabs value={activeTab} onChange={(_, v) => setActiveTab(v)}>
+          <Tab label="Work Order Details" />
+          <Tab label={`Action Logs (${woLogs.length + auditEntries.length})`} />
+        </Tabs>
+      </Box>
+
+      {activeTab === 0 && (
+        <Box>
           <Card sx={{ mb: 2.5 }}>
             <CardContent sx={{ p: 3, display: 'flex', flexDirection: 'column', gap: 2 }}>
               <Typography variant="h6" fontWeight={700}>
@@ -314,114 +266,18 @@ export const WorkOrderDetailPage: React.FC = () => {
             }}
             canAssign={hasPermission('work_orders', 'orders', 'Assign')}
             onUpdated={async () => {
-              await queryClient.invalidateQueries({ queryKey: ['work-order-detail', id] });
+              await Promise.all([
+                queryClient.invalidateQueries({ queryKey: ['work-order-detail', id] }),
+                queryClient.invalidateQueries({ queryKey: ['work-order-history', id] }),
+                queryClient.invalidateQueries({ queryKey: ['work-order-audit', id] }),
+              ]);
             }}
           />
+        </Box>
+      )}
 
-          <Card>
-            <CardContent sx={{ p: 3, display: 'flex', flexDirection: 'column', gap: 2 }}>
-              <Typography variant="subtitle1" fontWeight={700}>
-                Execution &amp; Cost Tracking
-              </Typography>
-
-              <TextField
-                select
-                label="Status"
-                value={execState.status}
-                disabled={!canEdit}
-                onChange={(e) => setExecState({ ...execState, status: e.target.value as WorkOrderStatus })}
-                size="small"
-              >
-                {(
-                  woFormConfig?.workOrderStatuses?.filter((s) => s.isActive) ?? [
-                    { id: 'open', label: 'Open', category: 'Pending', isActive: true },
-                    { id: 'assigned', label: 'Assigned', category: 'Pending', isActive: true },
-                    { id: 'scheduled', label: 'Scheduled', category: 'Pending', isActive: true },
-                    { id: 'in_progress', label: 'In Progress', category: 'In Progress', isActive: true },
-                    { id: 'on_hold', label: 'On Hold', category: 'In Progress', isActive: true },
-                    { id: 'pending_verification', label: 'Pending Verification', category: 'In Progress', isActive: true },
-                    { id: 'completed', label: 'Completed', category: 'Completed', isActive: true },
-                    { id: 'closed', label: 'Closed', category: 'Closed', isActive: true },
-                    { id: 'reopened', label: 'Reopened', category: 'In Progress', isActive: true },
-                  ]
-                ).map((s) => (
-                  <MenuItem key={s.id} value={s.label}>
-                    {s.label} ({s.category})
-                  </MenuItem>
-                ))}
-              </TextField>
-
-              {(woFormConfig?.executionFields?.showProgressSlider ?? true) && (
-                <Box>
-                  <Typography variant="caption" color="text.secondary">
-                    Completion Progress: {execState.progressPercent}%
-                  </Typography>
-                  <Slider
-                    value={execState.progressPercent}
-                    disabled={!canEdit}
-                    onChange={(_, v) => setExecState({ ...execState, progressPercent: v as number })}
-                    step={5}
-                    marks
-                    min={0}
-                    max={100}
-                  />
-                </Box>
-              )}
-
-              <Box sx={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 1.5 }}>
-                {(woFormConfig?.executionFields?.showLaborCost ?? true) && (
-                  <MoneyField
-                    label="Labor"
-                    size="small"
-                    disabled={!canEdit}
-                    value={execState.laborTotal}
-                    onChange={(val) => setExecState({ ...execState, laborTotal: val })}
-                  />
-                )}
-                {(woFormConfig?.executionFields?.showMaterialsCost ?? true) && (
-                  <MoneyField
-                    label="Materials"
-                    size="small"
-                    disabled={!canEdit}
-                    value={execState.materialsTotal}
-                    onChange={(val) => setExecState({ ...execState, materialsTotal: val })}
-                  />
-                )}
-                {(woFormConfig?.executionFields?.showExpensesCost ?? true) && (
-                  <MoneyField
-                    label="Expenses"
-                    size="small"
-                    disabled={!canEdit}
-                    value={execState.expensesTotal}
-                    onChange={(val) => setExecState({ ...execState, expensesTotal: val })}
-                  />
-                )}
-              </Box>
-
-              {(woFormConfig?.executionFields?.showCompletionNotes ?? true) && (
-                <TextField
-                  label="Completion / Execution Notes"
-                  disabled={!canEdit}
-                  value={execState.completionNotes}
-                  onChange={(e) => setExecState({ ...execState, completionNotes: e.target.value })}
-                  multiline
-                  rows={3}
-                />
-              )}
-
-              {canEdit && (
-                <Box>
-                  <Button variant="contained" startIcon={<Save />} onClick={handleUpdateExecution} disabled={saving}>
-                    {saving ? 'Saving...' : 'Save Execution Update'}
-                  </Button>
-                </Box>
-              )}
-            </CardContent>
-          </Card>
-        </Grid>
-
-        <Grid size={{ xs: 12, lg: 5 }}>
-          <Card>
+      {activeTab === 1 && (
+        <Card>
             <CardContent sx={{ p: 3, display: 'flex', flexDirection: 'column', gap: 2 }}>
               <Typography variant="h6" fontWeight={700}>
                 Action Logs ({woLogs.length + auditEntries.length})
@@ -472,8 +328,7 @@ export const WorkOrderDetailPage: React.FC = () => {
               </Box>
             </CardContent>
           </Card>
-        </Grid>
-      </Grid>
+      )}
 
       <HalfA4ReceiptDialog receipt={receiptData} onClose={() => setReceiptData(null)} />
       <LoadingOverlay open={regeneratingReceipt} message="Regenerating Receipt (QR)..." />

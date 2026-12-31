@@ -11,11 +11,12 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
-import { db } from '@/services/firebase/config';
+import { db, storage } from '@/services/firebase/config';
+import { deleteObject, listAll, ref as storageRef } from 'firebase/storage';
 import { UserProfile } from '@/types/auth';
 import { PaymentMethod, PriorityLevel, ServiceRequestItem, WorkOrderStatus } from '@/types/work';
 import { generateRandomToken, generateSequenceNumber, recordAuditLog, sha256Hex } from './auditService';
-import { initializeWorkflowInstance } from './workflowEngineService';
+import { computeWorkflowProgressPercent, initializeWorkflowInstance } from './workflowEngineService';
 
 function maskName(name: string): string {
   return name
@@ -131,6 +132,9 @@ export async function submitWorkRequest(
     linkedWorkOrders: [],
     approvalStatus: 'Pending',
     paymentStatus: 'Unpaid',
+    originCounterUserId: actor.uid,
+    originCounterUserName: actorName,
+    originalWorkRequestId: reqRef.id,
     publicTrackingTokenHash: tokenHash,
     revisionNumber: 1,
     createdAt: serverTimestamp(),
@@ -190,27 +194,6 @@ export async function submitWorkRequest(
   // Automatically evaluate Work Category approval policy
   await evaluateApprovalForWorkRequest(reqRef.id, actor).catch((err) => {
     console.error('Approval evaluation failed for Work Request:', reqRef.id, err);
-  });
-
-  // Initialize category-specific operational workflow if published
-  await initializeWorkflowInstance(
-    {
-      recordType: 'workRequest',
-      recordId: reqRef.id,
-      recordNumber: requestNumber,
-      categoryId: input.categoryId,
-      context: {
-        categoryId: input.categoryId,
-        priority: input.priority,
-        requesterDepartmentId: actor.departmentId,
-        estimatedCost: input.estimatedCost,
-        assetId: input.assetId,
-        customFields: input.dynamicData,
-      },
-    },
-    actor,
-  ).catch((err) => {
-    console.error('Workflow initialization skipped/failed:', err);
   });
 
   return { id: reqRef.id, requestNumber, publicTrackingToken: rawToken };
@@ -281,6 +264,67 @@ export async function transitionWorkRequestStatus(
     targetDisplayName: current.requestNumber,
     description: `Transitioned ${current.requestNumber} from ${current.status} to ${input.newStatus}`,
   });
+}
+
+export async function resubmitWorkRequest(
+  input: {
+    workRequestId: string;
+    title?: string;
+    description?: string;
+    clarificationNotes?: string;
+    attachmentLink?: string;
+  },
+  actor: UserProfile,
+): Promise<void> {
+  const wrRef = doc(db, 'workRequests', input.workRequestId);
+  const wrSnap = await getDoc(wrRef);
+  if (!wrSnap.exists()) throw new Error('Work Request not found.');
+  const wr = wrSnap.data()!;
+
+  const creatorUid = (wr.originCounterUserId as string) || (wr.createdBy as string);
+  if (creatorUid !== actor.uid && actor.roleId !== 'super_admin') {
+    throw new Error('Only the original request creator or an administrator can resubmit this Work Request.');
+  }
+
+  const nextRevision = Number(wr.revisionNumber ?? 1) + 1;
+  const actorName = `${actor.firstName} ${actor.lastName}`;
+  const nowIso = new Date().toISOString();
+
+  await updateDoc(wrRef, {
+    ...(input.title?.trim() ? { title: input.title.trim() } : {}),
+    ...(input.description?.trim() ? { description: input.description.trim() } : {}),
+    ...(input.clarificationNotes?.trim() ? { clarificationNotes: input.clarificationNotes.trim() } : {}),
+    ...(input.attachmentLink?.trim() ? { attachmentLink: input.attachmentLink.trim() } : {}),
+    status: 'Resubmitted',
+    approvalStatus: 'Pending',
+    returnedToCreator: false,
+    revisionNumber: nextRevision,
+    resubmittedAt: nowIso,
+    updatedAt: serverTimestamp(),
+  });
+
+  await setDoc(doc(collection(db, 'workRequestHistory')), {
+    workRequestId: wr.id,
+    revisionNumber: nextRevision,
+    action: 'Resubmitted',
+    actorUid: actor.uid,
+    actorName,
+    publicNote: input.clarificationNotes?.trim() || 'Work Request updated and resubmitted for approval.',
+    timestamp: serverTimestamp(),
+  });
+
+  await recordAuditLog({
+    actorUid: actor.uid,
+    actorName,
+    action: 'RESUBMIT_WORK_REQUEST',
+    module: 'Work Requests',
+    feature: 'Requests',
+    targetRecordId: wr.id,
+    targetDisplayName: wr.requestNumber,
+    description: `Resubmitted Work Request ${wr.requestNumber} (Revision #${nextRevision})`,
+  });
+
+  await evaluateApprovalForWorkRequest(wr.id, actor);
 }
 
 export async function evaluateApprovalForWorkRequest(workRequestId: string, actor: UserProfile) {
@@ -864,6 +908,13 @@ export async function submitApprovalDecision(
         ? 'Rejected'
         : 'Revision Required';
 
+  if (input.decision === 'Reject' && !input.comment?.trim()) {
+    throw new Error('Rejection notes are required when rejecting a Work Request.');
+  }
+
+  const actorName = `${actor.firstName} ${actor.lastName}`;
+  const nowIso = new Date().toISOString();
+
   await updateDoc(instRef, {
     status: newStatus,
     resolvedBy: actor.uid,
@@ -872,18 +923,43 @@ export async function submitApprovalDecision(
       ...(inst.actions ?? []),
       {
         actorUid: actor.uid,
-        actorName: `${actor.firstName} ${actor.lastName}`,
+        actorName,
         decision: input.decision,
         comment: input.comment ?? '',
-        timestamp: new Date().toISOString(),
+        timestamp: nowIso,
       },
     ],
   });
   await updateDoc(wrRef, {
     status: newStatus,
     approvalStatus: input.decision === 'Request Revision' ? 'Pending' : newStatus,
+    ...(input.decision === 'Reject'
+      ? {
+          rejectionReason: input.comment?.trim() ?? '',
+          rejectedByUid: actor.uid,
+          rejectedByName: actorName,
+          rejectedAt: nowIso,
+          returnedToCreator: true,
+        }
+      : {}),
     updatedAt: serverTimestamp(),
   });
+
+  if (input.decision === 'Reject') {
+    const creatorUid = (wr.originCounterUserId as string) || (wr.createdBy as string);
+    if (creatorUid) {
+      await setDoc(doc(collection(db, 'inAppNotifications')), {
+        recipientUid: creatorUid,
+        type: 'work_request_rejected',
+        title: `Work Request Rejected: ${wr.requestNumber}`,
+        body: `${actorName} rejected ${wr.requestNumber} and returned it to you: ${input.comment?.trim()}`,
+        targetPath: `/work-requests/${wr.id}`,
+        relatedId: wr.id,
+        isRead: false,
+        createdAt: serverTimestamp(),
+      });
+    }
+  }
 
   await setDoc(doc(collection(db, 'workRequestHistory')), {
     workRequestId: wr.id,
@@ -1024,6 +1100,10 @@ export async function createWorkOrder(
 ) {
   let linkedWorkRequestNumber = '';
   let tokenHash = '';
+  let originCounterUserId = actor.uid;
+  let originCounterUserName = `${actor.firstName} ${actor.lastName}`;
+  let originTransactionId = '';
+  let originalWorkRequestId = input.linkedWorkRequestId ?? '';
   let existingItems: ServiceRequestItem[] = [];
   let existingLinkedWos: { workOrderId: string; workOrderNumber: string; serviceItemId?: string; title?: string }[] = [];
 
@@ -1035,6 +1115,10 @@ export async function createWorkOrder(
     if (wr.status !== 'Approved' && wr.status !== 'Partially Approved' && wr.status !== 'Converted to Work Order') {
       throw new Error('Only Approved or Partially Approved Work Requests can be converted.');
     }
+    originCounterUserId = (wr.originCounterUserId as string) || (wr.createdBy as string) || actor.uid;
+    originCounterUserName = (wr.originCounterUserName as string) || (wr.requesterName as string) || originCounterUserName;
+    originTransactionId = (wr.originTransactionId as string) || (wr.serviceCounterTransactionId as string) || '';
+    originalWorkRequestId = (wr.originalWorkRequestId as string) || wr.id;
     existingItems = (wr.serviceItems ?? []) as ServiceRequestItem[];
     existingLinkedWos = (wr.linkedWorkOrders ?? []) as typeof existingLinkedWos;
 
@@ -1074,6 +1158,10 @@ export async function createWorkOrder(
     source: input.source,
     linkedWorkRequestId: input.linkedWorkRequestId ?? '',
     linkedWorkRequestNumber,
+    originCounterUserId,
+    originCounterUserName,
+    originTransactionId,
+    originalWorkRequestId,
     serviceItemId: input.serviceItemId ?? '',
     departmentId: actor.departmentId ?? '',
     teamId: actor.teamId ?? '',
@@ -1181,6 +1269,11 @@ export async function createWorkOrder(
       recordId: woRef.id,
       recordNumber: workOrderNumber,
       categoryId: input.categoryId,
+      originCounterUserId,
+      originCounterUserName,
+      originTransactionId,
+      originalWorkRequestId,
+      workOrderId: woRef.id,
       context: {
         categoryId: input.categoryId,
         priority: input.priority,
@@ -1389,6 +1482,10 @@ export async function createServiceCounterTransaction(
     approvalStatus: 'Pending',
     paymentStatus,
     serviceCounterTransactionId: txRef.id,
+    originCounterUserId: actor.uid,
+    originCounterUserName: actorName,
+    originTransactionId: txRef.id,
+    originalWorkRequestId: wrRef.id,
     publicTrackingTokenHash: tokenHash,
     revisionNumber: 1,
     createdAt: serverTimestamp(),
@@ -1483,26 +1580,6 @@ export async function createServiceCounterTransaction(
   // Automatically evaluate Work Category approval policy (System Auto-Approval or Sequential)
   await evaluateApprovalForWorkRequest(wrRef.id, actor).catch((err) => {
     console.error('Approval evaluation failed for Service Counter Work Request:', wrRef.id, err);
-  });
-
-  // Initialize category-specific operational workflow if published
-  await initializeWorkflowInstance(
-    {
-      recordType: 'workRequest',
-      recordId: wrRef.id,
-      recordNumber: requestNumber,
-      categoryId: resolvedItems[0].categoryId,
-      context: {
-        categoryId: resolvedItems[0].categoryId,
-        priority: 'Medium',
-        requesterDepartmentId: actor.departmentId,
-        estimatedCost: totalAmount,
-        assetId: resolvedItems[0].assetId,
-      },
-    },
-    actor,
-  ).catch((err) => {
-    console.error('Service Counter workflow initialization skipped/failed:', err);
   });
 
   return {
@@ -1709,10 +1786,14 @@ export async function regenerateReceiptForRecord(
       .sort((a, b) => (b.timestamp ? new Date(b.timestamp).getTime() : 0) - (a.timestamp ? new Date(a.timestamp).getTime() : 0));
 
     const woLogsMap = new Map<string, { action: string; actorName: string; note?: string; timestamp: string | null }[]>();
+    const wfProgressMap = new Map<string, number>();
     await Promise.all(
       siblingWos.map(async (w) => {
         const wId = String(w.id);
-        const hSnap = await getDocs(query(collection(db, 'workOrderHistory'), where('workOrderId', '==', wId), limit(50)));
+        const [hSnap, wfSnap] = await Promise.all([
+          getDocs(query(collection(db, 'workOrderHistory'), where('workOrderId', '==', wId), limit(50))),
+          getDocs(query(collection(db, 'workWorkflowInstances'), where('recordId', '==', wId), limit(1))),
+        ]);
         const logs = hSnap.docs
           .map((d) => d.data())
           .map((h) => ({
@@ -1723,6 +1804,13 @@ export async function regenerateReceiptForRecord(
           }))
           .sort((a, b) => (b.timestamp ? new Date(b.timestamp).getTime() : 0) - (a.timestamp ? new Date(a.timestamp).getTime() : 0));
         woLogsMap.set(wId, logs);
+        if (!wfSnap.empty) {
+          const inst = wfSnap.docs[0].data();
+          wfProgressMap.set(
+            wId,
+            computeWorkflowProgressPercent(inst.stepProgress, inst.currentStepId, inst.state),
+          );
+        }
       }),
     );
 
@@ -1751,7 +1839,7 @@ export async function regenerateReceiptForRecord(
         statusCategory: resolveStatusCategory(itemStatus),
         approvalStatus: it.approvalStatus ?? (wr.approvalStatus as string) ?? 'Pending',
         approvalTag: it.approvalTag ?? null,
-        progressPercent: matchedWo ? Number(matchedWo.progressPercent ?? 0) : 0,
+        progressPercent: woId ? (wfProgressMap.get(woId) ?? Number(matchedWo?.progressPercent ?? 0)) : 0,
         ...(woId ? { workOrderId: woId } : {}),
         ...(woNum ? { workOrderNumber: woNum } : {}),
         fee: Number(it.serviceFee ?? it.estimatedCost ?? 0),
@@ -1889,10 +1977,14 @@ export async function regenerateReceiptForRecord(
   }
 
   const woLogsMap = new Map<string, { action: string; actorName: string; note?: string; timestamp: string | null }[]>();
+  const wfProgressMap = new Map<string, number>();
   await Promise.all(
     siblingWos.map(async (w) => {
       const wId = String(w.id);
-      const hSnap = await getDocs(query(collection(db, 'workOrderHistory'), where('workOrderId', '==', wId), limit(50)));
+      const [hSnap, wfSnap] = await Promise.all([
+        getDocs(query(collection(db, 'workOrderHistory'), where('workOrderId', '==', wId), limit(50))),
+        getDocs(query(collection(db, 'workWorkflowInstances'), where('recordId', '==', wId), limit(1))),
+      ]);
       const logs = hSnap.docs
         .map((d) => d.data())
         .map((h) => ({
@@ -1903,6 +1995,13 @@ export async function regenerateReceiptForRecord(
         }))
         .sort((a, b) => (b.timestamp ? new Date(b.timestamp).getTime() : 0) - (a.timestamp ? new Date(a.timestamp).getTime() : 0));
       woLogsMap.set(wId, logs);
+      if (!wfSnap.empty) {
+        const inst = wfSnap.docs[0].data();
+        wfProgressMap.set(
+          wId,
+          computeWorkflowProgressPercent(inst.stepProgress, inst.currentStepId, inst.state),
+        );
+      }
     }),
   );
 
@@ -1934,7 +2033,7 @@ export async function regenerateReceiptForRecord(
       statusCategory: resolveStatusCategory(itemStatus),
       approvalStatus: it.approvalStatus ?? (parentWr?.approvalStatus as string) ?? 'Approved',
       approvalTag: it.approvalTag ?? null,
-      progressPercent: matchedWo ? Number(matchedWo.progressPercent ?? 0) : 0,
+      progressPercent: woId ? (wfProgressMap.get(woId) ?? Number(matchedWo?.progressPercent ?? 0)) : 0,
       ...(woId ? { workOrderId: woId } : {}),
       ...(woNum ? { workOrderNumber: woNum } : {}),
       fee: Number(it.serviceFee ?? it.estimatedCost ?? 0),
@@ -1958,7 +2057,7 @@ export async function regenerateReceiptForRecord(
             ...(w.targetCompletionDate ? { targetCompletionDate: String(w.targetCompletionDate) } : {}),
             status: st,
             statusCategory: resolveStatusCategory(st),
-            progressPercent: Number(w.progressPercent ?? 0),
+            progressPercent: wfProgressMap.get(wId) ?? Number(w.progressPercent ?? 0),
             workOrderId: wId,
             workOrderNumber: String(w.workOrderNumber ?? ''),
             logs: woLogsMap.get(wId) ?? wrLogs,
@@ -2035,9 +2134,18 @@ export async function resetOperationalData(
     'workOrders',
     'workOrderHistory',
     'approvalInstances',
+    'workWorkflowInstances',
+    'workWorkflowHistory',
+    'workflowTasks',
+    'designSubmissions',
+    'workAssignments',
+    'workDelegations',
+    'workflowEscalations',
     'serviceCounterTransactions',
     'paymentTransactions',
     'publicTrackingTokens',
+    'inAppNotifications',
+    'auditLogs',
   ];
 
   const breakdown: Record<string, number> = {};
@@ -2070,14 +2178,25 @@ export async function resetOperationalData(
     totalDeleted += seqDocs.length;
   }
 
-  // Clean up stale approval in-app notifications
-  const notifSnap = await getDocs(query(collection(db, 'inAppNotifications'), where('type', '==', 'approval'), limit(400)));
-  if (!notifSnap.empty) {
-    const batch = writeBatch(db);
-    notifSnap.docs.forEach((d) => batch.delete(d.ref));
-    await batch.commit();
-    breakdown['approvalNotifications'] = notifSnap.size;
-    totalDeleted += notifSnap.size;
+  // Clean up uploaded work-management files in Firebase Storage
+  try {
+    const deleteStorageFolder = async (folderPath: string): Promise<number> => {
+      let count = 0;
+      const res = await listAll(storageRef(storage, folderPath));
+      for (const item of res.items) {
+        await deleteObject(item);
+        count += 1;
+      }
+      for (const prefix of res.prefixes) {
+        count += await deleteStorageFolder(prefix.fullPath);
+      }
+      return count;
+    };
+    const deletedFiles = await deleteStorageFolder('work-management');
+    breakdown['storageFiles'] = deletedFiles;
+    totalDeleted += deletedFiles;
+  } catch {
+    // Storage may be empty or not configured in this environment
   }
 
   await recordAuditLog({
@@ -2135,4 +2254,44 @@ export async function resetNonAdminUsers(
   });
 
   return { deletedUsersCount: targets.length };
+}
+
+export async function resetNonAdminRoles(
+  actor: UserProfile,
+  hasExplicitPermission = false,
+): Promise<{ deletedRolesCount: number }> {
+  if (actor.roleId !== 'super_admin' && !hasExplicitPermission) {
+    throw new Error('Only Platform Super Administrator can reset organization roles by default.');
+  }
+
+  const rolesSnap = await getDocs(collection(db, 'roles'));
+  const targets = rolesSnap.docs.filter((d) => {
+    const data = d.data();
+    return (
+      d.id !== 'super_admin' &&
+      !data.isSystemProtected &&
+      data.name !== 'Platform Super Administrator'
+    );
+  });
+
+  for (let i = 0; i < targets.length; i += 400) {
+    const chunk = targets.slice(i, i + 400);
+    const batch = writeBatch(db);
+    chunk.forEach((roleDoc) => batch.delete(roleDoc.ref));
+    await batch.commit();
+  }
+
+  await recordAuditLog({
+    actorUid: actor.uid,
+    actorName: `${actor.firstName} ${actor.lastName}`,
+    action: 'RESET_ROLES',
+    module: 'System Settings',
+    feature: 'Business Information',
+    targetRecordId: 'roles_reset',
+    targetDisplayName: 'Organization Roles',
+    description: `Deleted ${targets.length} organization role(s) while preserving Platform Super Administrator.`,
+    newValues: { deletedRolesCount: targets.length },
+  });
+
+  return { deletedRolesCount: targets.length };
 }

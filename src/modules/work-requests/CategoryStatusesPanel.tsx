@@ -18,6 +18,8 @@ import {
 } from '@mui/material';
 import { Add, ArrowDownward, ArrowUpward, DeleteOutline, Edit } from '@mui/icons-material';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { collection, getDocs } from 'firebase/firestore';
+import { db } from '@/services/firebase/config';
 import {
   deleteCategoryStatus,
   getCategoryStatuses,
@@ -25,7 +27,16 @@ import {
   saveCategoryStatus,
 } from '@/services/operations/workflowEngineService';
 import { useAuthStore } from '@/stores/authStore';
-import { StatusClassification, WorkCategoryStatus } from '@/types/work';
+import { UserProfile } from '@/types/auth';
+import { StatusAssignmentMethod, StatusClassification, WorkCategoryStatus } from '@/types/work';
+
+const ASSIGNMENT_METHODS: { value: StatusAssignmentMethod; label: string }[] = [
+  { value: 'RANDOM_AUTOMATIC', label: 'Random / Automatic (from Dept/Team)' },
+  { value: 'DEFAULT_ASSIGNEE', label: 'Default Assignee' },
+  { value: 'MANUAL', label: 'Manual Assignment' },
+  { value: 'ORIGINAL_CREATOR', label: 'Original Request Creator' },
+  { value: 'PREVIOUS_ASSIGNEE', label: 'Previous Assignee' },
+];
 
 const CLASSIFICATIONS: StatusClassification[] = [
   'Draft',
@@ -66,6 +77,12 @@ export const CategoryStatusesPanel: React.FC<Props> = ({ categoryId, categoryNam
     color: '#1976d2',
     icon: 'Flag',
     classification: 'In Progress' as StatusClassification,
+    departmentId: '',
+    teamId: '',
+    assignmentMethod: 'MANUAL' as StatusAssignmentMethod,
+    defaultAssigneeUid: '',
+    requiresApproval: false,
+    allowManualReassignment: true,
     isInitial: false,
     isFinal: false,
     isSuccessfulCompletion: false,
@@ -84,6 +101,42 @@ export const CategoryStatusesPanel: React.FC<Props> = ({ categoryId, categoryNam
     enabled: Boolean(categoryId),
   });
 
+  const { data: departments = [] } = useQuery({
+    queryKey: ['departments'],
+    queryFn: async () => {
+      const snap = await getDocs(collection(db, 'departments'));
+      return snap.docs
+        .map((d) => ({ id: d.id, ...d.data() }) as { id: string; name: string; status?: string })
+        .filter((d) => d.status === 'Active');
+    },
+  });
+
+  const { data: teams = [] } = useQuery({
+    queryKey: ['teams'],
+    queryFn: async () => {
+      const snap = await getDocs(collection(db, 'teams'));
+      return snap.docs
+        .map((d) => ({ id: d.id, ...d.data() }) as { id: string; name: string; departmentId?: string; status?: string })
+        .filter((t) => t.status === 'Active');
+    },
+  });
+
+  const { data: users = [] } = useQuery({
+    queryKey: ['users'],
+    queryFn: async () => {
+      const snap = await getDocs(collection(db, 'users'));
+      return snap.docs
+        .map((d) => ({ uid: d.id, ...d.data() }) as UserProfile)
+        .filter((u) => u.status === 'Active');
+    },
+  });
+
+  const eligibleDefaultUsers = users.filter((u) => {
+    if (form.departmentId && u.departmentId !== form.departmentId) return false;
+    if (form.teamId && u.teamId !== form.teamId) return false;
+    return true;
+  });
+
   const openAdd = () => {
     setEditing(null);
     setForm({
@@ -93,6 +146,12 @@ export const CategoryStatusesPanel: React.FC<Props> = ({ categoryId, categoryNam
       color: '#1976d2',
       icon: 'Flag',
       classification: statuses.length === 0 ? 'Submitted' : 'In Progress',
+      departmentId: '',
+      teamId: '',
+      assignmentMethod: 'MANUAL',
+      defaultAssigneeUid: '',
+      requiresApproval: false,
+      allowManualReassignment: true,
       isInitial: statuses.length === 0,
       isFinal: false,
       isSuccessfulCompletion: false,
@@ -116,6 +175,12 @@ export const CategoryStatusesPanel: React.FC<Props> = ({ categoryId, categoryNam
       color: st.color || '#1976d2',
       icon: st.icon || 'Flag',
       classification: st.classification,
+      departmentId: st.departmentId ?? '',
+      teamId: st.teamId ?? '',
+      assignmentMethod: st.assignmentMethod ?? 'MANUAL',
+      defaultAssigneeUid: st.defaultAssigneeUid ?? '',
+      requiresApproval: Boolean(st.requiresApproval),
+      allowManualReassignment: st.allowManualReassignment ?? true,
       isInitial: st.isInitial,
       isFinal: st.isFinal,
       isSuccessfulCompletion: st.isSuccessfulCompletion,
@@ -146,6 +211,12 @@ export const CategoryStatusesPanel: React.FC<Props> = ({ categoryId, categoryNam
           icon: form.icon,
           sequenceNumber: editing ? editing.sequenceNumber : statuses.length + 1,
           classification: form.classification,
+          departmentId: form.departmentId,
+          teamId: form.teamId,
+          assignmentMethod: form.assignmentMethod,
+          defaultAssigneeUid: form.assignmentMethod === 'DEFAULT_ASSIGNEE' ? form.defaultAssigneeUid : '',
+          requiresApproval: form.requiresApproval,
+          allowManualReassignment: form.allowManualReassignment,
           isInitial: form.isInitial,
           isFinal: form.isFinal,
           isSuccessfulCompletion: form.isSuccessfulCompletion,
@@ -269,6 +340,30 @@ export const CategoryStatusesPanel: React.FC<Props> = ({ categoryId, categoryNam
                   )}
                 </Box>
                 <Chip size="small" label={st.classification} color="primary" variant="outlined" />
+                {st.departmentId && (
+                  <Chip
+                    size="small"
+                    label={`Dept: ${departments.find((d) => d.id === st.departmentId)?.name ?? st.departmentId}`}
+                    variant="outlined"
+                  />
+                )}
+                {st.teamId && (
+                  <Chip
+                    size="small"
+                    label={`Team: ${teams.find((t) => t.id === st.teamId)?.name ?? st.teamId}`}
+                    color="info"
+                    variant="outlined"
+                  />
+                )}
+                {st.assignmentMethod && (
+                  <Chip
+                    size="small"
+                    label={ASSIGNMENT_METHODS.find((m) => m.value === st.assignmentMethod)?.label ?? st.assignmentMethod}
+                    color="secondary"
+                    variant="outlined"
+                  />
+                )}
+                {st.requiresApproval && <Chip size="small" label="Approval Req." color="warning" />}
                 {st.isInitial && <Chip size="small" label="Initial" color="info" />}
                 {st.isFinal && <Chip size="small" label="Final" color="secondary" />}
                 {st.isSuccessfulCompletion && <Chip size="small" label="Success" color="success" />}
@@ -361,9 +456,86 @@ export const CategoryStatusesPanel: React.FC<Props> = ({ categoryId, categoryNam
                 </MenuItem>
               ))}
             </TextField>
+            <TextField
+              select
+              size="small"
+              label="Assigned Department"
+              value={form.departmentId}
+              onChange={(e) => setForm({ ...form, departmentId: e.target.value, teamId: '', defaultAssigneeUid: '' })}
+            >
+              <MenuItem value="">None</MenuItem>
+              {departments.map((d) => (
+                <MenuItem key={d.id} value={d.id}>
+                  {d.name}
+                </MenuItem>
+              ))}
+            </TextField>
+            <TextField
+              select
+              size="small"
+              label="Assigned Team"
+              value={form.teamId}
+              onChange={(e) => setForm({ ...form, teamId: e.target.value, defaultAssigneeUid: '' })}
+            >
+              <MenuItem value="">None</MenuItem>
+              {teams
+                .filter((t) => !form.departmentId || t.departmentId === form.departmentId)
+                .map((t) => (
+                  <MenuItem key={t.id} value={t.id}>
+                    {t.name}
+                  </MenuItem>
+                ))}
+            </TextField>
+            <TextField
+              select
+              size="small"
+              label="Personnel Assignment Method"
+              value={form.assignmentMethod}
+              onChange={(e) => setForm({ ...form, assignmentMethod: e.target.value as StatusAssignmentMethod })}
+            >
+              {ASSIGNMENT_METHODS.map((m) => (
+                <MenuItem key={m.value} value={m.value}>
+                  {m.label}
+                </MenuItem>
+              ))}
+            </TextField>
+            {form.assignmentMethod === 'DEFAULT_ASSIGNEE' && (
+              <TextField
+                select
+                size="small"
+                label="Default Assignee"
+                value={form.defaultAssigneeUid}
+                onChange={(e) => setForm({ ...form, defaultAssigneeUid: e.target.value })}
+              >
+                <MenuItem value="">Select Eligible User</MenuItem>
+                {eligibleDefaultUsers.map((u) => (
+                  <MenuItem key={u.uid} value={u.uid}>
+                    {u.firstName} {u.lastName}
+                  </MenuItem>
+                ))}
+              </TextField>
+            )}
           </Box>
 
           <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr' }, gap: 0.5 }}>
+            <FormControlLabel
+              control={
+                <Switch
+                  checked={form.requiresApproval}
+                  onChange={(e) => setForm({ ...form, requiresApproval: e.target.checked })}
+                />
+              }
+              label="Requires Approval"
+            />
+            <FormControlLabel
+              control={
+                <Switch
+                  checked={form.allowManualReassignment}
+                  onChange={(e) => setForm({ ...form, allowManualReassignment: e.target.checked })}
+                />
+              }
+              label="Allow Manual Reassignment"
+            />
             <FormControlLabel
               control={<Switch checked={form.isInitial} onChange={(e) => setForm({ ...form, isInitial: e.target.checked })} />}
               label="Initial Status"

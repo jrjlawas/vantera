@@ -15,6 +15,13 @@ export type StatusClassification =
   | 'Cancelled'
   | 'Custom';
 
+export type StatusAssignmentMethod =
+  | 'RANDOM_AUTOMATIC'
+  | 'DEFAULT_ASSIGNEE'
+  | 'MANUAL'
+  | 'ORIGINAL_CREATOR'
+  | 'PREVIOUS_ASSIGNEE';
+
 export interface WorkCategoryStatus {
   id: string;
   categoryId: string;
@@ -25,6 +32,12 @@ export interface WorkCategoryStatus {
   icon: string;
   sequenceNumber: number;
   classification: StatusClassification;
+  departmentId?: string;
+  teamId?: string;
+  assignmentMethod?: StatusAssignmentMethod;
+  defaultAssigneeUid?: string;
+  requiresApproval?: boolean;
+  allowManualReassignment?: boolean;
   isInitial: boolean;
   isFinal: boolean;
   isSuccessfulCompletion: boolean;
@@ -81,6 +94,41 @@ export interface WorkflowConditionGroup {
 
 export type EscalationActionType = 'notify_manager' | 'reassign_coordinator' | 'auto_escalate_priority' | 'notify_admin';
 
+export type StageAssignmentType =
+  | 'FIXED_USER'
+  | 'ROLE_BASED'
+  | 'PREVIOUS_STAGE_ACTOR'
+  | 'ORIGINAL_CREATOR'
+  | 'DEPARTMENT_BASED'
+  | 'WORK_ORDER_ASSIGNEE'
+  | 'MANAGER_APPROVER';
+
+export type WorkflowResponsibility =
+  | 'Service Counter Personnel'
+  | 'Work Request Evaluator'
+  | 'Work Request Approver'
+  | 'Work Order Manager'
+  | 'Designer'
+  | 'Design Reviewer'
+  | 'Design Approver'
+  | 'Quality Assurance Personnel'
+  | 'Releasing Personnel'
+  | 'Workflow Administrator';
+
+export type WorkflowTaskStatus =
+  | 'Pending'
+  | 'In Progress'
+  | 'Submitted'
+  | 'For Review'
+  | 'Approved'
+  | 'Revision Requested'
+  | 'Rejected'
+  | 'Reassigned'
+  | 'Cancelled'
+  | 'Completed';
+
+export type WorkOrderCreationCondition = 'AFTER_APPROVAL' | 'ON_SUBMIT' | 'AT_STEP' | 'MANUAL';
+
 export interface WorkflowStep {
   id: string;
   stepName: string;
@@ -88,6 +136,18 @@ export interface WorkflowStep {
   associatedStatusId: string;
   associatedStatusName: string;
   associatedStatusCode: string;
+  woCreationCondition?: WorkOrderCreationCondition;
+  assignmentType?: StageAssignmentType;
+  assignedRoleId?: string;
+  assignedDepartmentId?: string;
+  responsibility?: WorkflowResponsibility;
+  fallbackAssignmentType?: StageAssignmentType;
+  fallbackUserId?: string;
+  isDesignStage?: boolean;
+  isDesignReviewStage?: boolean;
+  requiresDesignApproval?: boolean;
+  allowDesignerSelfApproval?: boolean;
+  rejectionBehavior?: 'CANCEL_WO' | 'RETURN_EVALUATION' | 'CUSTOM_STEP';
   responsibleTeamId?: string;
   responsiblePersonnelUids: string[];
   requiredAction: string;
@@ -125,6 +185,7 @@ export interface WorkflowTransition {
 export interface WorkCategoryWorkflowVersion {
   id: string;
   categoryId: string;
+  workType?: string;
   name: string;
   version: number;
   state: WorkflowVersionState;
@@ -276,6 +337,11 @@ export interface WorkWorkflowInstance {
   recordNumber: string;
   categoryId: string;
   categoryName: string;
+  originCounterUserId?: string;
+  originCounterUserName?: string;
+  originTransactionId?: string;
+  originalWorkRequestId?: string;
+  workOrderId?: string;
   workflowVersionId: string;
   workflowVersionNumber: number;
   approvalVersionId?: string;
@@ -287,6 +353,9 @@ export interface WorkWorkflowInstance {
   currentStatusCode: string;
   assignedTeamId?: string;
   assignedPersonnelUids: string[];
+  previousStageActorUid?: string;
+  designApproved?: boolean;
+  currentDesignVersion?: number;
   stepProgress: WorkWorkflowStepProgress[];
   slaDueAt?: string;
   isSlaBreached?: boolean;
@@ -365,4 +434,54 @@ export interface CategoryNotificationConfig {
   sendInApp: boolean;
   sendChannelNotice?: boolean;
   targetChannelId?: string;
+}
+
+export interface WorkflowTask {
+  id: string;
+  workRequestId?: string;
+  workOrderId?: string;
+  recordNumber: string;
+  workflowInstanceId: string;
+  workflowStageId: string;
+  workflowStageName: string;
+  assignedUserId: string;
+  assignedUserName: string;
+  assignedRole?: string;
+  assignmentType: StageAssignmentType;
+  status: WorkflowTaskStatus;
+  assignedDate: string;
+  dueDate?: string;
+  completedDate?: string;
+  actionTaken?: string;
+  remarks?: string;
+  attachments?: string[];
+  previousAssigneeUid?: string;
+  reassignmentHistory: ReassignmentHistoryEntry[];
+  createdAt: TimestampLike | string;
+  updatedAt: TimestampLike | string;
+}
+
+export interface DesignSubmission {
+  id: string;
+  workOrderId: string;
+  workRequestId?: string;
+  workOrderNumber: string;
+  workflowInstanceId: string;
+  workflowTaskId?: string;
+  versionNumber: number;
+  revisionCycle: number;
+  fileUrl: string;
+  fileName?: string;
+  remarks: string;
+  submittedByUid: string;
+  submittedByName: string;
+  submittedAt: string;
+  status: 'Submitted' | 'Approved' | 'Revision Requested' | 'Rejected';
+  reviewedByUid?: string;
+  reviewedByName?: string;
+  reviewedAt?: string;
+  reviewRemarks?: string;
+  rejectionReason?: string;
+  createdAt: TimestampLike | string;
+  updatedAt: TimestampLike | string;
 }

@@ -24,12 +24,12 @@ import {
   createWorkOrder,
   evaluateApprovalForWorkRequest,
   regenerateReceiptForRecord,
+  resubmitWorkRequest,
   submitApprovalDecision,
   transitionWorkRequestStatus,
 } from '@/services/operations/workService';
 import { HalfA4ReceiptDialog, ReceiptViewData } from '@/components/dialogs/HalfA4ReceiptDialog';
 import { LoadingOverlay } from '@/components/feedback/LoadingOverlay';
-import { WorkflowExecutionPanel } from '@/components/common/WorkflowExecutionPanel';
 import { UserProfile } from '@/types/auth';
 import { WorkRequest } from '@/types/work';
 import { useAuthStore } from '@/stores/authStore';
@@ -47,6 +47,11 @@ export const WorkRequestDetailPage: React.FC = () => {
   const [receiptData, setReceiptData] = useState<ReceiptViewData | null>(null);
   const [regeneratingReceipt, setRegeneratingReceipt] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [resubmitTitle, setResubmitTitle] = useState('');
+  const [resubmitDesc, setResubmitDesc] = useState('');
+  const [resubmitNotes, setResubmitNotes] = useState('');
+  const [resubmitLink, setResubmitLink] = useState('');
+  const [resubmitting, setResubmitting] = useState(false);
 
   const { data: wr, isLoading } = useQuery({
     queryKey: ['work-request-detail', id],
@@ -163,10 +168,16 @@ export const WorkRequestDetailPage: React.FC = () => {
   });
 
   const hasAssignedPendingInstances = pendingInstances.some((i) => (i.approverUids ?? []).length > 0);
+  const isApprovalResolved =
+    !wr ||
+    ['Approved', 'Rejected', 'Converted to Work Order', 'Cancelled', 'Completed'].includes(wr.status) ||
+    ['Approved', 'Rejected'].includes(wr.approvalStatus ?? '');
   const canViewEvaluationActions =
+    !isApprovalResolved &&
     wr?.approvalTag !== 'System Auto-Approval' &&
     !(approvalInstances.length > 0 && approvalInstances.every((i) => i.method === 'SYSTEM')) &&
-    (!hasAssignedPendingInstances || Boolean(myPendingInstance));
+    (Boolean(myPendingInstance) ||
+      (pendingInstances.length === 0 && approvalInstances.length === 0 && canApprove));
 
   const handleInstanceDecision = async (decision: 'Approve' | 'Reject') => {
     if (!wr || !profile || !myPendingInstance) return;
@@ -568,25 +579,89 @@ export const WorkRequestDetailPage: React.FC = () => {
             </CardContent>
           </Card>
 
-          <WorkflowExecutionPanel
-            recordType="workRequest"
-            recordId={wr.id}
-            recordNumber={wr.requestNumber}
-            categoryId={wr.categoryId}
-            workflowInstanceId={wr.workflowInstanceId}
-            evaluationContext={{
-              categoryId: wr.categoryId,
-              priority: wr.priority,
-              requesterDepartmentId: wr.departmentId,
-              assignedDepartmentId: wr.assignedDepartmentId,
-              estimatedCost: wr.estimatedCost,
-              assetId: wr.assetId,
-              approvalResult: wr.approvalStatus,
-              customFields: wr.dynamicData,
-            }}
-            canAssign={hasPermission('work_requests', 'requests', 'Assign')}
-            onUpdated={refreshAll}
-          />
+          {(wr.status === 'Rejected' || wr.status === 'Revision Required') && (
+            <Card sx={{ mb: 2.5, border: '1px solid', borderColor: 'error.main' }}>
+              <CardContent sx={{ p: 3, display: 'flex', flexDirection: 'column', gap: 2 }}>
+                <Alert severity="error">
+                  <strong>{wr.status}</strong>
+                  {wr.rejectedByName ? ` by ${wr.rejectedByName}` : ''}:{' '}
+                  {wr.rejectionReason || 'Returned to original creator for updates and clarification.'}
+                </Alert>
+                {profile && (profile.uid === (wr.originCounterUserId || wr.createdBy) || profile.roleId === 'super_admin') && (
+                  <>
+                    <Typography variant="subtitle1" fontWeight={700}>
+                      Update &amp; Resubmit Work Request
+                    </Typography>
+                    <TextField
+                      size="small"
+                      label="Updated Title (Optional)"
+                      placeholder={wr.title}
+                      value={resubmitTitle}
+                      onChange={(e) => setResubmitTitle(e.target.value)}
+                    />
+                    <TextField
+                      size="small"
+                      label="Updated Description (Optional)"
+                      placeholder={wr.description}
+                      value={resubmitDesc}
+                      onChange={(e) => setResubmitDesc(e.target.value)}
+                      multiline
+                      rows={2}
+                    />
+                    <TextField
+                      size="small"
+                      label="Clarification Notes"
+                      value={resubmitNotes}
+                      onChange={(e) => setResubmitNotes(e.target.value)}
+                      multiline
+                      rows={2}
+                      required
+                    />
+                    <TextField
+                      size="small"
+                      label="Supporting Attachment Link (Optional)"
+                      value={resubmitLink}
+                      onChange={(e) => setResubmitLink(e.target.value)}
+                    />
+                    <Box sx={{ display: 'flex', justifyContent: 'flex-end' }}>
+                      <Button
+                        variant="contained"
+                        color="primary"
+                        disabled={resubmitting || !resubmitNotes.trim()}
+                        onClick={async () => {
+                          setActionError(null);
+                          setResubmitting(true);
+                          try {
+                            await resubmitWorkRequest(
+                              {
+                                workRequestId: wr.id,
+                                title: resubmitTitle || undefined,
+                                description: resubmitDesc || undefined,
+                                clarificationNotes: resubmitNotes,
+                                attachmentLink: resubmitLink || undefined,
+                              },
+                              profile,
+                            );
+                            setResubmitTitle('');
+                            setResubmitDesc('');
+                            setResubmitNotes('');
+                            setResubmitLink('');
+                            await refreshAll();
+                          } catch (err: unknown) {
+                            setActionError(err instanceof Error ? err.message : 'Resubmission failed.');
+                          } finally {
+                            setResubmitting(false);
+                          }
+                        }}
+                      >
+                        {resubmitting ? 'Resubmitting...' : 'Resubmit for Approval'}
+                      </Button>
+                    </Box>
+                  </>
+                )}
+              </CardContent>
+            </Card>
+          )}
 
           <Card sx={{ mb: 2.5 }}>
             <CardContent sx={{ p: 3, display: 'flex', flexDirection: 'column', gap: 2 }}>

@@ -21,7 +21,7 @@ service firebase.storage {
     match /work-management/{entityType}/{entityId}/{fieldId}/{fileId} {
       allow read: if isSignedIn();
       allow write: if isSignedIn() && isValidSize(25) && isAllowedWorkFile();
-      allow delete: if false; // Retention & historical record protection
+      allow delete: if isSignedIn() && firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data.roleId == 'super_admin';
     }
 
     // Communications Attachments

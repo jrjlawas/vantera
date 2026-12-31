@@ -11,6 +11,7 @@ import {
   DialogContent,
   DialogTitle,
   Grid2 as Grid,
+  IconButton,
   MenuItem,
   Switch,
   Tab,
@@ -19,7 +20,7 @@ import {
   Tooltip,
   Typography,
 } from '@mui/material';
-import { AccountTree, Add, Business, ExpandLess, ExpandMore, Person } from '@mui/icons-material';
+import { AccountTree, Add, Business, Edit, ExpandLess, ExpandMore, Person } from '@mui/icons-material';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { collection, doc, getDocs, limit, query, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
 import { db } from '@/services/firebase/config';
@@ -31,10 +32,14 @@ export const DepartmentsTeamsPage: React.FC = () => {
   const queryClient = useQueryClient();
   const { profile, hasPermission } = useAuthStore();
   const canManageDepts = hasPermission('department_management', 'departments', 'Manage');
+  const canEditDepts = canManageDepts || hasPermission('department_management', 'departments', 'Edit');
   const canManageTeams = hasPermission('team_management', 'teams', 'Manage');
+  const canEditTeams = canManageTeams || hasPermission('team_management', 'teams', 'Edit');
 
   const [deptOpen, setDeptOpen] = useState(false);
   const [teamOpen, setTeamOpen] = useState(false);
+  const [editingDept, setEditingDept] = useState<Department | null>(null);
+  const [editingTeam, setEditingTeam] = useState<Team | null>(null);
   const [deptName, setDeptName] = useState('');
   const [deptDesc, setDeptDesc] = useState('');
   const [teamName, setTeamName] = useState('');
@@ -234,31 +239,72 @@ export const DepartmentsTeamsPage: React.FC = () => {
     );
   };
 
-  const handleCreateDept = async () => {
+  const openCreateDept = () => {
+    setEditingDept(null);
+    setDeptName('');
+    setDeptDesc('');
+    setDeptOpen(true);
+  };
+
+  const openEditDept = (dept: Department) => {
+    setEditingDept(dept);
+    setDeptName(dept.name);
+    setDeptDesc(dept.description ?? '');
+    setDeptOpen(true);
+  };
+
+  const handleSaveDept = async () => {
     if (!deptName.trim()) return;
-    const ref = doc(collection(db, 'departments'));
-    await setDoc(ref, {
-      id: ref.id,
-      name: deptName.trim(),
-      description: deptDesc.trim(),
-      status: 'Active',
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-    if (profile) {
-      await recordAuditLog({
-        actorUid: profile.uid,
-        actorName: `${profile.firstName} ${profile.lastName}`,
-        action: 'CREATE',
-        module: 'Department Management',
-        feature: 'Departments',
-        targetRecordId: ref.id,
-        targetDisplayName: deptName.trim(),
-        description: `Created department "${deptName.trim()}"`,
+    if (editingDept) {
+      await updateDoc(doc(db, 'departments', editingDept.id), {
+        name: deptName.trim(),
+        description: deptDesc.trim(),
+        updatedAt: serverTimestamp(),
       });
+      if (profile) {
+        await recordAuditLog({
+          actorUid: profile.uid,
+          actorName: `${profile.firstName} ${profile.lastName}`,
+          action: 'UPDATE',
+          module: 'Department Management',
+          feature: 'Departments',
+          targetRecordId: editingDept.id,
+          targetDisplayName: deptName.trim(),
+          description: `Updated department "${deptName.trim()}"`,
+          previousValues: { name: editingDept.name, description: editingDept.description },
+          newValues: { name: deptName.trim(), description: deptDesc.trim() },
+        });
+      }
+    } else {
+      const ref = doc(collection(db, 'departments'));
+      await setDoc(ref, {
+        id: ref.id,
+        name: deptName.trim(),
+        description: deptDesc.trim(),
+        status: 'Active',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      if (profile) {
+        await recordAuditLog({
+          actorUid: profile.uid,
+          actorName: `${profile.firstName} ${profile.lastName}`,
+          action: 'CREATE',
+          module: 'Department Management',
+          feature: 'Departments',
+          targetRecordId: ref.id,
+          targetDisplayName: deptName.trim(),
+          description: `Created department "${deptName.trim()}"`,
+        });
+      }
     }
-    await queryClient.invalidateQueries({ queryKey: ['admin-departments'] });
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['admin-departments'] }),
+      queryClient.invalidateQueries({ queryKey: ['departments'] }),
+      queryClient.invalidateQueries({ queryKey: ['departments-designer'] }),
+    ]);
     setDeptOpen(false);
+    setEditingDept(null);
     setDeptName('');
     setDeptDesc('');
   };
@@ -283,37 +329,121 @@ export const DepartmentsTeamsPage: React.FC = () => {
         newValues: { status: nextStatus },
       });
     }
-    await queryClient.invalidateQueries({ queryKey: ['admin-departments'] });
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['admin-departments'] }),
+      queryClient.invalidateQueries({ queryKey: ['departments'] }),
+      queryClient.invalidateQueries({ queryKey: ['departments-designer'] }),
+    ]);
   };
 
-  const handleCreateTeam = async () => {
+  const openCreateTeam = () => {
+    setEditingTeam(null);
+    setTeamName('');
+    setTeamDesc('');
+    setTeamDeptId('');
+    setTeamOpen(true);
+  };
+
+  const openEditTeam = (team: Team) => {
+    setEditingTeam(team);
+    setTeamName(team.name);
+    setTeamDesc(team.description ?? '');
+    setTeamDeptId(team.departmentId ?? '');
+    setTeamOpen(true);
+  };
+
+  const handleSaveTeam = async () => {
     if (!teamName.trim() || !teamDeptId) return;
-    const ref = doc(collection(db, 'teams'));
-    await setDoc(ref, {
-      id: ref.id,
-      name: teamName.trim(),
-      description: teamDesc.trim(),
-      departmentId: teamDeptId,
-      status: 'Active',
-      createdAt: serverTimestamp(),
+    if (editingTeam) {
+      await updateDoc(doc(db, 'teams', editingTeam.id), {
+        name: teamName.trim(),
+        description: teamDesc.trim(),
+        departmentId: teamDeptId,
+        updatedAt: serverTimestamp(),
+      });
+      if (profile) {
+        await recordAuditLog({
+          actorUid: profile.uid,
+          actorName: `${profile.firstName} ${profile.lastName}`,
+          action: 'UPDATE',
+          module: 'Team Management',
+          feature: 'Teams',
+          targetRecordId: editingTeam.id,
+          targetDisplayName: teamName.trim(),
+          description: `Updated team "${teamName.trim()}"`,
+          previousValues: {
+            name: editingTeam.name,
+            description: editingTeam.description,
+            departmentId: editingTeam.departmentId,
+          },
+          newValues: {
+            name: teamName.trim(),
+            description: teamDesc.trim(),
+            departmentId: teamDeptId,
+          },
+        });
+      }
+    } else {
+      const ref = doc(collection(db, 'teams'));
+      await setDoc(ref, {
+        id: ref.id,
+        name: teamName.trim(),
+        description: teamDesc.trim(),
+        departmentId: teamDeptId,
+        status: 'Active',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      if (profile) {
+        await recordAuditLog({
+          actorUid: profile.uid,
+          actorName: `${profile.firstName} ${profile.lastName}`,
+          action: 'CREATE',
+          module: 'Team Management',
+          feature: 'Teams',
+          targetRecordId: ref.id,
+          targetDisplayName: teamName.trim(),
+          description: `Created team "${teamName.trim()}"`,
+        });
+      }
+    }
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['admin-teams'] }),
+      queryClient.invalidateQueries({ queryKey: ['teams'] }),
+      queryClient.invalidateQueries({ queryKey: ['teams-all-exec'] }),
+    ]);
+    setTeamOpen(false);
+    setEditingTeam(null);
+    setTeamName('');
+    setTeamDesc('');
+    setTeamDeptId('');
+  };
+
+  const handleToggleTeamStatus = async (team: Team) => {
+    const nextStatus = team.status === 'Active' ? 'Inactive' : 'Active';
+    await updateDoc(doc(db, 'teams', team.id), {
+      status: nextStatus,
       updatedAt: serverTimestamp(),
     });
     if (profile) {
       await recordAuditLog({
         actorUid: profile.uid,
         actorName: `${profile.firstName} ${profile.lastName}`,
-        action: 'CREATE',
+        action: 'STATUS_CHANGE',
         module: 'Team Management',
         feature: 'Teams',
-        targetRecordId: ref.id,
-        targetDisplayName: teamName.trim(),
-        description: `Created team "${teamName.trim()}"`,
+        targetRecordId: team.id,
+        targetDisplayName: team.name,
+        description: `${nextStatus === 'Active' ? 'Enabled' : 'Disabled'} team "${team.name}"`,
+        previousValues: { status: team.status },
+        newValues: { status: nextStatus },
       });
     }
-    await queryClient.invalidateQueries({ queryKey: ['admin-teams'] });
-    setTeamOpen(false);
-    setTeamName('');
-    setTeamDesc('');
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['admin-teams'] }),
+      queryClient.invalidateQueries({ queryKey: ['teams'] }),
+      queryClient.invalidateQueries({ queryKey: ['teams-all-exec'] }),
+    ]);
   };
 
   return (
@@ -336,7 +466,7 @@ export const DepartmentsTeamsPage: React.FC = () => {
                   Departments ({departments.length})
                 </Typography>
                 {canManageDepts && (
-                  <Button size="small" variant="contained" startIcon={<Add />} onClick={() => setDeptOpen(true)}>
+                  <Button size="small" variant="contained" startIcon={<Add />} onClick={openCreateDept}>
                     Add Department
                   </Button>
                 )}
@@ -380,6 +510,13 @@ export const DepartmentsTeamsPage: React.FC = () => {
                           />
                         </Tooltip>
                       )}
+                      {canEditDepts && (
+                        <Tooltip title="Edit Department">
+                          <IconButton size="small" onClick={() => openEditDept(d)}>
+                            <Edit fontSize="small" />
+                          </IconButton>
+                        </Tooltip>
+                      )}
                     </Box>
                   </Box>
                 ))}
@@ -396,7 +533,7 @@ export const DepartmentsTeamsPage: React.FC = () => {
                   Teams ({teams.length})
                 </Typography>
                 {canManageTeams && (
-                  <Button size="small" variant="contained" startIcon={<Add />} onClick={() => setTeamOpen(true)}>
+                  <Button size="small" variant="contained" startIcon={<Add />} onClick={openCreateTeam}>
                     Add Team
                   </Button>
                 )}
@@ -415,17 +552,42 @@ export const DepartmentsTeamsPage: React.FC = () => {
                         display: 'flex',
                         justifyContent: 'space-between',
                         alignItems: 'center',
+                        gap: 1.5,
+                        opacity: t.status === 'Active' ? 1 : 0.7,
                       }}
                     >
-                      <Box>
-                        <Typography variant="subtitle2" fontWeight={700}>
+                      <Box sx={{ minWidth: 0 }}>
+                        <Typography variant="subtitle2" fontWeight={700} noWrap>
                           {t.name}
                         </Typography>
-                        <Typography variant="caption" color="text.secondary">
+                        <Typography variant="caption" color="text.secondary" noWrap display="block">
                           Department: {parent?.name ?? t.departmentId}
                         </Typography>
+                        {t.description && (
+                          <Typography variant="caption" color="text.secondary" noWrap display="block">
+                            {t.description}
+                          </Typography>
+                        )}
                       </Box>
-                      <Chip label={t.status} size="small" color={t.status === 'Active' ? 'success' : 'default'} />
+                      <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexShrink: 0 }}>
+                        <Chip label={t.status} size="small" color={t.status === 'Active' ? 'success' : 'default'} />
+                        {canManageTeams && (
+                          <Tooltip title={t.status === 'Active' ? 'Disable Team' : 'Enable Team'}>
+                            <Switch
+                              size="small"
+                              checked={t.status === 'Active'}
+                              onChange={() => handleToggleTeamStatus(t)}
+                            />
+                          </Tooltip>
+                        )}
+                        {canEditTeams && (
+                          <Tooltip title="Edit Team">
+                            <IconButton size="small" onClick={() => openEditTeam(t)}>
+                              <Edit fontSize="small" />
+                            </IconButton>
+                          </Tooltip>
+                        )}
+                      </Box>
                     </Box>
                   );
                 })}
@@ -585,7 +747,7 @@ export const DepartmentsTeamsPage: React.FC = () => {
       </Card>
 
       <Dialog open={deptOpen} onClose={() => setDeptOpen(false)} maxWidth="xs" fullWidth>
-        <DialogTitle>New Department</DialogTitle>
+        <DialogTitle>{editingDept ? `Edit Department: ${editingDept.name}` : 'New Department'}</DialogTitle>
         <DialogContent sx={{ display: 'flex', flexDirection: 'column', gap: 2, pt: '12px !important' }}>
           <TextField label="Department Name" value={deptName} onChange={(e) => setDeptName(e.target.value)} required />
           <TextField
@@ -598,14 +760,14 @@ export const DepartmentsTeamsPage: React.FC = () => {
         </DialogContent>
         <DialogActions>
           <Button onClick={() => setDeptOpen(false)}>Cancel</Button>
-          <Button variant="contained" onClick={handleCreateDept}>
-            Create
+          <Button variant="contained" onClick={handleSaveDept} disabled={!deptName.trim()}>
+            {editingDept ? 'Save Changes' : 'Create'}
           </Button>
         </DialogActions>
       </Dialog>
 
       <Dialog open={teamOpen} onClose={() => setTeamOpen(false)} maxWidth="xs" fullWidth>
-        <DialogTitle>New Team</DialogTitle>
+        <DialogTitle>{editingTeam ? `Edit Team: ${editingTeam.name}` : 'New Team'}</DialogTitle>
         <DialogContent sx={{ display: 'flex', flexDirection: 'column', gap: 2, pt: '12px !important' }}>
           <TextField label="Team Name" value={teamName} onChange={(e) => setTeamName(e.target.value)} required />
           <TextField
@@ -616,7 +778,7 @@ export const DepartmentsTeamsPage: React.FC = () => {
             required
           >
             {departments
-              .filter((d) => d.status === 'Active')
+              .filter((d) => d.status === 'Active' || d.id === editingTeam?.departmentId)
               .map((d) => (
                 <MenuItem key={d.id} value={d.id}>
                   {d.name}
@@ -633,8 +795,8 @@ export const DepartmentsTeamsPage: React.FC = () => {
         </DialogContent>
         <DialogActions>
           <Button onClick={() => setTeamOpen(false)}>Cancel</Button>
-          <Button variant="contained" onClick={handleCreateTeam}>
-            Create
+          <Button variant="contained" onClick={handleSaveTeam} disabled={!teamName.trim() || !teamDeptId}>
+            {editingTeam ? 'Save Changes' : 'Create'}
           </Button>
         </DialogActions>
       </Dialog>

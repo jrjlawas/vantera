@@ -3,7 +3,6 @@ import { Box, Card, CardActionArea, CardContent, Grid2 as Grid, Typography } fro
 import {
   AccountTree,
   Category,
-  Rule,
   DynamicForm,
   MonitorHeart,
   Payment,
@@ -30,7 +29,7 @@ interface SettingCard {
 const SETTING_CARDS: SettingCard[] = [
   {
     title: 'Work Categories',
-    description: 'Configure request categories, category-specific statuses, personnel, and policies.',
+    description: 'Configure request categories, category-specific statuses, workflows, and approval policies.',
     path: '/work-categories',
     icon: <Category color="primary" />,
     module: 'work_requests',
@@ -45,28 +44,12 @@ const SETTING_CARDS: SettingCard[] = [
     feature: 'workflow_designer',
   },
   {
-    title: 'Category Approval Designer',
-    description: 'Configure multi-level, parallel/sequential, and conditional approval workflows.',
-    path: '/workflow/approvals',
-    icon: <Rule color="primary" />,
-    module: 'workflow_management',
-    feature: 'approval_rules',
-  },
-  {
     title: 'Workflow Monitoring',
     description: 'Monitor ongoing workflows, SLA breaches, version migrations, and config history.',
     path: '/workflow/monitoring',
     icon: <MonitorHeart color="primary" />,
     module: 'workflow_management',
     feature: 'workflow_monitoring',
-  },
-  {
-    title: 'Approval Rules',
-    description: 'Manage automatic, hierarchy-based, and fixed approval workflows.',
-    path: '/admin/approval-rules',
-    icon: <Rule color="primary" />,
-    module: 'workflow_management',
-    feature: 'approval_rules',
   },
   {
     title: 'Dynamic Fields & Forms',

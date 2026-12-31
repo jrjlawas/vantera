@@ -92,7 +92,8 @@ service cloud.firestore {
       allow get: if isSignedIn() || roleId == 'super_admin';
       allow list: if isSignedIn();
       allow create: if isInitialBootstrap() || (hasPerm('role_management.roles.Manage') && roleId != 'super_admin');
-      allow update, delete: if hasPerm('role_management.roles.Manage') && roleId != 'super_admin';
+      allow update: if hasPerm('role_management.roles.Manage') && roleId != 'super_admin';
+      allow delete: if (hasPerm('role_management.roles.Manage') || canResetOperationalData()) && roleId != 'super_admin';
     }
 
     // Departments & Teams
@@ -110,7 +111,8 @@ service cloud.firestore {
     match /auditLogs/{logId} {
       allow read: if hasPerm('audit_logs.logs.View');
       allow create: if isSignedIn();
-      allow update, delete: if false;
+      allow update: if false;
+      allow delete: if canResetOperationalData();
     }
 
     // Work Requests & Categories
@@ -121,13 +123,17 @@ service cloud.firestore {
 
     match /workRequests/{reqId} {
       allow read: if hasPerm('work_requests.requests.View')
+        || hasPerm('service_counter.counter.View')
         || (isActiveUser() && resource.data.createdBy == request.auth.uid);
-      allow create: if hasPerm('work_requests.requests.Create');
+      allow create: if hasPerm('work_requests.requests.Create')
+        || hasPerm('service_counter.counter.Create');
       allow update: if hasPerm('work_requests.requests.Edit')
         || hasPerm('work_requests.requests.Approve')
         || hasPerm('work_requests.requests.Reject')
         || hasPerm('approval_management.approvals.Approve')
-        || hasPerm('approval_management.approvals.Reject');
+        || hasPerm('approval_management.approvals.Reject')
+        || hasPerm('service_counter.counter.Edit')
+        || (hasPerm('service_counter.counter.Create') && resource.data.createdBy == request.auth.uid);
       allow delete: if canResetOperationalData();
     }
 
@@ -177,12 +183,14 @@ service cloud.firestore {
     match /paymentTransactions/{txId} {
       allow read: if hasPerm('payments.transactions.View');
       allow create: if hasPerm('service_counter.counter.Create') || hasPerm('payments.transactions.Manage');
-      allow update: if hasPerm('payments.transactions.Manage');
+      allow update: if hasPerm('payments.transactions.Manage')
+        || hasPerm('service_counter.counter.Edit')
+        || hasPerm('service_counter.counter.Create');
       allow delete: if canResetOperationalData();
     }
 
     match /paymentGatewayConfigurations/{gwId} {
-      allow read: if hasPerm('payments.gateways.View');
+      allow read: if hasPerm('payments.gateways.View') || hasPerm('service_counter.counter.View');
       allow write: if hasPerm('payments.gateways.Manage');
     }
 
@@ -419,7 +427,8 @@ service cloud.firestore {
     match /workWorkflowHistory/{histId} {
       allow read: if isActiveUser();
       allow create: if isActiveUser();
-      allow update, delete: if false;
+      allow update: if false;
+      allow delete: if canResetOperationalData();
     }
 
     match /workDelegations/{delId} {
@@ -432,7 +441,28 @@ service cloud.firestore {
     match /workflowEscalations/{escId} {
       allow read: if isActiveUser();
       allow create: if isActiveUser();
-      allow update, delete: if false;
+      allow update: if false;
+      allow delete: if canResetOperationalData();
+    }
+
+    match /workflowTasks/{taskId} {
+      allow read: if isActiveUser();
+      allow create: if isActiveUser();
+      allow update: if isActiveUser() && (
+        resource.data.assignedUserId == request.auth.uid
+        || hasPerm('workflow_management.workflow_tasks.Manage')
+        || hasPerm('workflow_management.design_review.Approve')
+        || hasPerm('work_orders.orders.Assign')
+        || isSuperAdmin()
+      );
+      allow delete: if canResetOperationalData();
+    }
+
+    match /designSubmissions/{subId} {
+      allow read: if isActiveUser();
+      allow create: if isActiveUser();
+      allow update: if isActiveUser();
+      allow delete: if canResetOperationalData();
     }
   }
 }

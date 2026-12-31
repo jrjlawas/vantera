@@ -37,6 +37,7 @@ import { db } from '@/services/firebase/config';
 import { getOperationalSummaryReport } from '@/services/operations/governanceService';
 import { useAuthStore } from '@/stores/authStore';
 import { useUiStore } from '@/stores/uiStore';
+import { WorkflowTask } from '@/types/work';
 import { formatMoney } from '@/utils/currency';
 
 type WidgetSize = 3 | 6 | 12;
@@ -56,6 +57,7 @@ const DEFAULT_WIDGETS: WidgetConfig[] = [
   { id: 'wr_breakdown', label: 'Work Request Status Breakdown', visible: true, size: 6 },
   { id: 'wo_breakdown', label: 'Work Order Execution Summary', visible: true, size: 6 },
   { id: 'pending_approvals', label: 'Pending Approvals Assigned to You', visible: true, size: 6 },
+  { id: 'my_workflow_tasks', label: 'My Workflow Tasks & Design Reviews', visible: true, size: 6 },
   { id: 'asset_breakdown', label: 'Asset Fleet Summary', visible: true, size: 6 },
 ];
 
@@ -125,6 +127,20 @@ export const DashboardPage: React.FC = () => {
     enabled: Boolean(profile?.uid),
   });
 
+  const { data: myTasks = [] } = useQuery({
+    queryKey: ['dashboard-my-workflow-tasks', profile?.uid],
+    queryFn: async () => {
+      if (!profile?.uid) return [];
+      const snap = await getDocs(
+        query(collection(db, 'workflowTasks'), where('assignedUserId', '==', profile.uid), limit(50)),
+      );
+      return snap.docs
+        .map((d) => ({ id: d.id, ...d.data() }) as WorkflowTask)
+        .filter((t) => ['Pending', 'In Progress', 'For Review', 'Revision Requested'].includes(t.status));
+    },
+    enabled: Boolean(profile?.uid),
+  });
+
   const isWidgetAllowed = useMemo(() => {
     const map: Record<string, boolean> = {
       kpi_work_requests: hasPermission('work_requests', 'requests', 'View'),
@@ -134,6 +150,7 @@ export const DashboardPage: React.FC = () => {
       wr_breakdown: hasPermission('work_requests', 'requests', 'View'),
       wo_breakdown: hasPermission('work_orders', 'orders', 'View'),
       pending_approvals: true,
+      my_workflow_tasks: true,
       asset_breakdown: hasPermission('asset_management', 'assets', 'View'),
     };
     return map;
@@ -215,6 +232,78 @@ export const DashboardPage: React.FC = () => {
                   </Typography>
                 )}
               </Box>
+            </CardContent>
+          </Card>
+        );
+      case 'my_workflow_tasks':
+        return (
+          <Card sx={{ height: '100%' }}>
+            <CardContent sx={{ p: 3 }}>
+              <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 1.5 }}>
+                <Typography variant="h6" fontWeight={700}>
+                  My Workflow Tasks &amp; Design Reviews ({myTasks.length})
+                </Typography>
+                <Box sx={{ display: 'flex', gap: 0.75 }}>
+                  <Chip
+                    size="small"
+                    color="warning"
+                    label={`For Review: ${myTasks.filter((t) => t.status === 'For Review').length}`}
+                  />
+                  <Chip
+                    size="small"
+                    color="error"
+                    variant="outlined"
+                    label={`Revisions: ${myTasks.filter((t) => t.status === 'Revision Requested').length}`}
+                  />
+                </Box>
+              </Box>
+              {myTasks.length === 0 ? (
+                <Typography variant="body2" color="text.secondary">
+                  No pending workflow tasks or design reviews assigned to you.
+                </Typography>
+              ) : (
+                <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
+                  {myTasks.slice(0, 6).map((t) => (
+                    <Box
+                      key={t.id}
+                      onClick={() =>
+                        navigate(t.workOrderId ? `/work-orders/${t.workOrderId}` : `/work-requests/${t.workRequestId}`)
+                      }
+                      sx={{
+                        p: 1.25,
+                        borderRadius: 1.5,
+                        border: '1px solid',
+                        borderColor: 'divider',
+                        cursor: 'pointer',
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        '&:hover': { bgcolor: 'action.hover' },
+                      }}
+                    >
+                      <Box sx={{ minWidth: 0 }}>
+                        <Typography variant="subtitle2" fontWeight={700} noWrap>
+                          {t.recordNumber} — {t.workflowStageName}
+                        </Typography>
+                        <Typography variant="caption" color="text.secondary" noWrap display="block">
+                          Assignment: {t.assignmentType}
+                        </Typography>
+                      </Box>
+                      <Chip
+                        size="small"
+                        label={t.status}
+                        color={
+                          t.status === 'For Review'
+                            ? 'warning'
+                            : t.status === 'Revision Requested'
+                              ? 'error'
+                              : 'primary'
+                        }
+                      />
+                    </Box>
+                  ))}
+                </Box>
+              )}
             </CardContent>
           </Card>
         );

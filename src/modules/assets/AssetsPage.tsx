@@ -23,7 +23,7 @@ import {
   Tooltip,
   Typography,
 } from '@mui/material';
-import { DataGrid, GridColDef, GridPaginationModel } from '@mui/x-data-grid';
+import { DataGrid, GridColDef, GridPaginationModel, GridToolbar } from '@mui/x-data-grid';
 import { Add, DeleteOutline, Edit, Search, Tune } from '@mui/icons-material';
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
@@ -45,7 +45,6 @@ import {
   setDoc,
   startAfter,
   updateDoc,
-  where,
   writeBatch,
 } from 'firebase/firestore';
 import { db } from '@/services/firebase/config';
@@ -182,12 +181,9 @@ export const AssetsPage: React.FC = () => {
   const PAGE_SIZE = 50;
 
   const { data: totalAssetCount } = useQuery({
-    queryKey: ['assets-count', categoryFilter, statusFilter],
+    queryKey: ['assets-count'],
     queryFn: async () => {
-      const constraints: QueryConstraint[] = [];
-      if (categoryFilter !== 'ALL') constraints.push(where('categoryId', '==', categoryFilter));
-      if (statusFilter !== 'ALL') constraints.push(where('status', '==', statusFilter));
-      const snap = await getCountFromServer(query(collection(db, 'assets'), ...constraints));
+      const snap = await getCountFromServer(collection(db, 'assets'));
       return snap.data().count;
     },
   });
@@ -199,13 +195,10 @@ export const AssetsPage: React.FC = () => {
     hasNextPage,
     isFetchingNextPage,
   } = useInfiniteQuery({
-    queryKey: ['assets', categoryFilter, statusFilter],
+    queryKey: ['assets'],
     initialPageParam: null as QueryDocumentSnapshot<DocumentData> | null,
     queryFn: async ({ pageParam }) => {
-      const constraints: QueryConstraint[] = [];
-      if (categoryFilter !== 'ALL') constraints.push(where('categoryId', '==', categoryFilter));
-      if (statusFilter !== 'ALL') constraints.push(where('status', '==', statusFilter));
-      constraints.push(orderBy('createdAt', 'desc'));
+      const constraints: QueryConstraint[] = [orderBy('createdAt', 'desc')];
       if (pageParam) constraints.push(startAfter(pageParam));
       constraints.push(limit(PAGE_SIZE));
 
@@ -223,24 +216,29 @@ export const AssetsPage: React.FC = () => {
   );
 
   const filteredAssets = useMemo(() => {
-    if (!debouncedSearch) return loadedAssets;
     return loadedAssets.filter((a) => {
-      const catName =
-        categoryById.get(a.categoryId ?? '')?.name ??
-        categoryByAssetId.get(a.id)?.name ??
-        a.categoryName ??
-        '';
+      const linkedCat = categoryById.get(a.categoryId ?? '') ?? categoryByAssetId.get(a.id);
+      if (categoryFilter !== 'ALL') {
+        const matchesCat = a.categoryId === categoryFilter || linkedCat?.id === categoryFilter;
+        if (!matchesCat) return false;
+      }
+      if (statusFilter !== 'ALL' && a.status !== statusFilter) {
+        return false;
+      }
+      if (!debouncedSearch) return true;
+      const catName = linkedCat?.name ?? a.categoryName ?? '';
       return (
         (a.assetTag ?? '').toLowerCase().includes(debouncedSearch) ||
         (a.name ?? '').toLowerCase().includes(debouncedSearch) ||
         catName.toLowerCase().includes(debouncedSearch) ||
+        (a.status ?? '').toLowerCase().includes(debouncedSearch) ||
         (a.locationName ?? '').toLowerCase().includes(debouncedSearch) ||
         (a.serialNumber ?? '').toLowerCase().includes(debouncedSearch) ||
         (a.manufacturer ?? '').toLowerCase().includes(debouncedSearch) ||
         (a.model ?? '').toLowerCase().includes(debouncedSearch)
       );
     });
-  }, [loadedAssets, debouncedSearch, categoryById, categoryByAssetId]);
+  }, [loadedAssets, categoryFilter, statusFilter, debouncedSearch, categoryById, categoryByAssetId]);
 
   const resetForm = () => {
     const firstCat = activeCategories[0] ?? categories[0];
@@ -689,6 +687,7 @@ export const AssetsPage: React.FC = () => {
           paginationModel={paginationModel}
           onPaginationModelChange={handlePaginationChange}
           pageSizeOptions={[25, 50, 100]}
+          slots={{ toolbar: GridToolbar }}
           disableRowSelectionOnClick
           onRowClick={(p) => {
             if (canEdit) openEditDialog(p.row);

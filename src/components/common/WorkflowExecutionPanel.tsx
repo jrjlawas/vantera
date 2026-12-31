@@ -20,21 +20,26 @@ import {
   TextField,
   Typography,
 } from '@mui/material';
-import { ArrowForward, PersonAdd } from '@mui/icons-material';
+import { ArrowForward, CheckCircle, CloudUpload, PersonAdd, Replay } from '@mui/icons-material';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { collection, doc, getDoc, getDocs, orderBy, query, where } from 'firebase/firestore';
 import { db } from '@/services/firebase/config';
 import {
   assignOrReassignWork,
+  computeWorkflowProgressPercent,
   resolveAvailableTransitions,
+  reviewDesignSubmission,
+  submitDesignForReview,
   transitionWorkflowStep,
   WorkflowEvaluationContext,
 } from '@/services/operations/workflowEngineService';
 import { useAuthStore } from '@/stores/authStore';
 import { UserProfile } from '@/types/auth';
 import {
+  DesignSubmission,
   WorkAssignment,
   WorkCategoryWorkflowVersion,
+  WorkflowTask,
   WorkWorkflowHistoryEntry,
   WorkWorkflowInstance,
 } from '@/types/work';
@@ -70,6 +75,12 @@ export const WorkflowExecutionPanel: React.FC<Props> = ({
   const [selectedUsers, setSelectedUsers] = useState<UserProfile[]>([]);
   const [selectedTeamId, setSelectedTeamId] = useState('');
   const [assignRemarks, setAssignRemarks] = useState('');
+
+  const [designOpen, setDesignOpen] = useState(false);
+  const [designFileUrl, setDesignFileUrl] = useState('');
+  const [designFileName, setDesignFileName] = useState('');
+  const [designRemarks, setDesignRemarks] = useState('');
+  const [reviewRemarks, setReviewRemarks] = useState('');
 
   const { data: instance } = useQuery({
     queryKey: ['workflow-instance', workflowInstanceId, recordId],
@@ -134,11 +145,37 @@ export const WorkflowExecutionPanel: React.FC<Props> = ({
   });
 
   const { data: teams = [] } = useQuery({
-    queryKey: ['teams'],
+    queryKey: ['teams-all-exec'],
     queryFn: async () => {
       const snap = await getDocs(collection(db, 'teams'));
-      return snap.docs.map((d) => ({ id: d.id, ...d.data() }) as { id: string; name: string });
+      return snap.docs.map((d) => ({ id: d.id, ...d.data() }) as { id: string; name: string; status?: string });
     },
+  });
+
+  const { data: workflowTasks = [] } = useQuery({
+    queryKey: ['workflow-tasks', instance?.id],
+    queryFn: async () => {
+      if (!instance?.id) return [];
+      const snap = await getDocs(
+        query(collection(db, 'workflowTasks'), where('workflowInstanceId', '==', instance.id)),
+      );
+      return snap.docs.map((d) => ({ id: d.id, ...d.data() }) as WorkflowTask);
+    },
+    enabled: Boolean(instance?.id),
+  });
+
+  const { data: designSubmissions = [] } = useQuery({
+    queryKey: ['design-submissions', recordId],
+    queryFn: async () => {
+      if (recordType !== 'workOrder') return [];
+      const snap = await getDocs(
+        query(collection(db, 'designSubmissions'), where('workOrderId', '==', recordId)),
+      );
+      return snap.docs
+        .map((d) => ({ id: d.id, ...d.data() }) as DesignSubmission)
+        .sort((a, b) => b.versionNumber - a.versionNumber);
+    },
+    enabled: recordType === 'workOrder' && Boolean(recordId),
   });
 
   const availableTransitions = useMemo(() => {
@@ -149,9 +186,21 @@ export const WorkflowExecutionPanel: React.FC<Props> = ({
   if (!instance) return null;
 
   const totalSteps = instance.stepProgress?.length ?? 1;
+  const activeStepIdxById = (instance.stepProgress ?? []).findIndex((s) => s.stepId === instance.currentStepId);
+  const activeStepIdx =
+    activeStepIdxById >= 0 ? activeStepIdxById : (instance.stepProgress ?? []).findIndex((s) => s.state === 'Current');
   const completedSteps = (instance.stepProgress ?? []).filter((s) => s.state === 'Completed').length;
-  const progressPct = Math.round((completedSteps / Math.max(1, totalSteps)) * 100);
-  const activeStepIdx = (instance.stepProgress ?? []).findIndex((s) => s.state === 'Current');
+  const currentStepNumber =
+    instance.state === 'Completed'
+      ? totalSteps
+      : activeStepIdx >= 0
+        ? activeStepIdx + 1
+        : Math.max(1, completedSteps);
+  const progressPct = computeWorkflowProgressPercent(
+    instance.stepProgress,
+    instance.currentStepId,
+    instance.state,
+  );
 
   const assignedNames = (instance.assignedPersonnelUids ?? [])
     .map((uid) => {
@@ -223,6 +272,89 @@ export const WorkflowExecutionPanel: React.FC<Props> = ({
     }
   };
 
+  const hasDesignStages = Boolean(
+    workflowVersion?.steps?.some((s) => s.isDesignStage || s.isDesignReviewStage) || designSubmissions.length > 0,
+  );
+  const latestSubmission = designSubmissions[0] ?? null;
+  const openReviewTask = workflowTasks.find((t) => t.status === 'For Review');
+  const canSubmitDesign =
+    recordType === 'workOrder' &&
+    hasDesignStages &&
+    instance.state !== 'Completed' &&
+    instance.state !== 'Cancelled' &&
+    (!latestSubmission || latestSubmission.status === 'Revision Requested');
+  const canReviewDesign =
+    recordType === 'workOrder' &&
+    latestSubmission?.status === 'Submitted' &&
+    Boolean(
+      profile &&
+        (openReviewTask?.assignedUserId === profile.uid ||
+          instance.originCounterUserId === profile.uid ||
+          profile.roleId === 'super_admin'),
+    );
+
+  const handleSubmitDesign = async () => {
+    if (!profile || !designFileUrl.trim()) return;
+    setSubmitting(true);
+    setError(null);
+    try {
+      await submitDesignForReview(
+        {
+          workOrderId: recordId,
+          workOrderNumber: recordNumber,
+          workflowInstanceId: instance.id,
+          fileUrl: designFileUrl,
+          fileName: designFileName,
+          remarks: designRemarks,
+        },
+        profile,
+      );
+      setDesignOpen(false);
+      setDesignFileUrl('');
+      setDesignFileName('');
+      setDesignRemarks('');
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['workflow-instance', workflowInstanceId, recordId] }),
+        queryClient.invalidateQueries({ queryKey: ['workflow-tasks', instance.id] }),
+        queryClient.invalidateQueries({ queryKey: ['design-submissions', recordId] }),
+        queryClient.invalidateQueries({ queryKey: ['workflow-history', instance.id] }),
+      ]);
+      if (onUpdated) await onUpdated();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Design submission failed.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleReviewDesign = async (decision: 'Approve' | 'Request Revision') => {
+    if (!profile || !latestSubmission) return;
+    setSubmitting(true);
+    setError(null);
+    try {
+      await reviewDesignSubmission(
+        {
+          submissionId: latestSubmission.id,
+          decision,
+          remarks: reviewRemarks,
+        },
+        profile,
+      );
+      setReviewRemarks('');
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['workflow-instance', workflowInstanceId, recordId] }),
+        queryClient.invalidateQueries({ queryKey: ['workflow-tasks', instance.id] }),
+        queryClient.invalidateQueries({ queryKey: ['design-submissions', recordId] }),
+        queryClient.invalidateQueries({ queryKey: ['workflow-history', instance.id] }),
+      ]);
+      if (onUpdated) await onUpdated();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Design review action failed.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   return (
     <Card sx={{ mb: 2.5 }}>
       <CardContent sx={{ p: 3, display: 'flex', flexDirection: 'column', gap: 2 }}>
@@ -263,19 +395,27 @@ export const WorkflowExecutionPanel: React.FC<Props> = ({
               Workflow Progress
             </Typography>
             <Typography variant="caption" fontWeight={700}>
-              {progressPct}% ({completedSteps}/{totalSteps} steps)
+              {progressPct}% (Step {currentStepNumber}/{totalSteps})
             </Typography>
           </Box>
           <LinearProgress variant="determinate" value={progressPct} sx={{ height: 8, borderRadius: 4 }} />
         </Box>
 
-        <Box sx={{ display: 'flex', gap: 2, flexWrap: 'wrap' }}>
+        <Box sx={{ display: 'flex', gap: 2, flexWrap: 'wrap', alignItems: 'center' }}>
           <Typography variant="caption" color="text.secondary">
             Assigned Team: <strong>{teamName || 'Unassigned'}</strong>
           </Typography>
           <Typography variant="caption" color="text.secondary">
             Assigned Personnel: <strong>{assignedNames || 'Unassigned'}</strong>
           </Typography>
+          {instance.originCounterUserName && (
+            <Chip
+              size="small"
+              variant="outlined"
+              color="info"
+              label={`Origin Creator: ${instance.originCounterUserName}`}
+            />
+          )}
         </Box>
 
         <Stepper activeStep={activeStepIdx >= 0 ? activeStepIdx : totalSteps} alternativeLabel>
@@ -293,6 +433,141 @@ export const WorkflowExecutionPanel: React.FC<Props> = ({
             </Step>
           ))}
         </Stepper>
+
+        {hasDesignStages && (
+          <>
+            <Divider />
+            <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1.5 }}>
+              <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 1 }}>
+                <Typography variant="subtitle2" fontWeight={700}>
+                  Design Submissions &amp; Review ({designSubmissions.length})
+                </Typography>
+                {canSubmitDesign && (
+                  <Button
+                    size="small"
+                    variant="contained"
+                    startIcon={<CloudUpload />}
+                    onClick={() => setDesignOpen(true)}
+                  >
+                    {latestSubmission?.status === 'Revision Requested' ? 'Submit Revised Design' : 'Submit Design for Review'}
+                  </Button>
+                )}
+              </Box>
+
+              {canReviewDesign && latestSubmission && (
+                <Box sx={{ p: 1.5, borderRadius: 1.5, border: '1px solid', borderColor: 'warning.main', bgcolor: 'action.hover', display: 'flex', flexDirection: 'column', gap: 1.25 }}>
+                  <Typography variant="caption" fontWeight={700} color="warning.main">
+                    Design Review Action Required (v{latestSubmission.versionNumber})
+                  </Typography>
+                  <TextField
+                    size="small"
+                    label="Review Remarks / Revision Instructions"
+                    value={reviewRemarks}
+                    onChange={(e) => setReviewRemarks(e.target.value)}
+                    multiline
+                    rows={2}
+                    fullWidth
+                  />
+                  <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
+                    <Button
+                      size="small"
+                      variant="contained"
+                      color="success"
+                      startIcon={<CheckCircle />}
+                      disabled={submitting}
+                      onClick={() => handleReviewDesign('Approve')}
+                    >
+                      Approve Design
+                    </Button>
+                    <Button
+                      size="small"
+                      variant="outlined"
+                      color="warning"
+                      startIcon={<Replay />}
+                      disabled={submitting}
+                      onClick={() => handleReviewDesign('Request Revision')}
+                    >
+                      Request Revision
+                    </Button>
+                  </Box>
+                </Box>
+              )}
+
+              {designSubmissions.map((sub) => (
+                <Box key={sub.id} sx={{ p: 1.25, borderRadius: 1.5, border: '1px solid', borderColor: 'divider' }}>
+                  <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 1 }}>
+                    <Typography variant="body2" fontWeight={700}>
+                      Design v{sub.versionNumber} (Cycle #{sub.revisionCycle}) — {sub.submittedByName}
+                    </Typography>
+                    <Chip
+                      size="small"
+                      label={sub.status}
+                      color={
+                        sub.status === 'Approved'
+                          ? 'success'
+                          : sub.status === 'Revision Requested'
+                            ? 'warning'
+                            : sub.status === 'Rejected'
+                              ? 'error'
+                              : 'info'
+                      }
+                    />
+                  </Box>
+                  <Typography variant="caption" color="primary" display="block" sx={{ wordBreak: 'break-all', mt: 0.5 }}>
+                    File:{' '}
+                    {/^https?:\/\//i.test(sub.fileUrl) ? (
+                      <a href={sub.fileUrl} target="_blank" rel="noopener noreferrer">
+                        {sub.fileName || sub.fileUrl}
+                      </a>
+                    ) : (
+                      sub.fileName || sub.fileUrl
+                    )}
+                  </Typography>
+                  {sub.remarks && (
+                    <Typography variant="caption" color="text.secondary" display="block">
+                      Notes: {sub.remarks}
+                    </Typography>
+                  )}
+                  {sub.reviewedByName && (
+                    <Typography variant="caption" color="text.secondary" display="block">
+                      Reviewed by {sub.reviewedByName}: {sub.reviewRemarks || sub.rejectionReason || sub.status}
+                    </Typography>
+                  )}
+                </Box>
+              ))}
+            </Box>
+          </>
+        )}
+
+        {workflowTasks.length > 0 && (
+          <>
+            <Divider />
+            <Box>
+              <Typography variant="caption" fontWeight={700} color="text.secondary">
+                Workflow Tasks ({workflowTasks.length})
+              </Typography>
+              <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.75, mt: 0.75 }}>
+                {workflowTasks.map((t) => (
+                  <Chip
+                    key={t.id}
+                    size="small"
+                    variant="outlined"
+                    color={
+                      t.status === 'Approved' || t.status === 'Completed'
+                        ? 'success'
+                        : t.status === 'For Review'
+                          ? 'warning'
+                          : t.status === 'Revision Requested' || t.status === 'Rejected'
+                            ? 'error'
+                            : 'default'
+                    }
+                    label={`${t.workflowStageName}: ${t.assignedUserName} (${t.status})`}
+                  />
+                ))}
+              </Box>
+            </Box>
+          </>
+        )}
 
         {availableTransitions.length > 0 && instance.state !== 'Completed' && instance.state !== 'Cancelled' && (
           <>
@@ -380,11 +655,13 @@ export const WorkflowExecutionPanel: React.FC<Props> = ({
             onChange={(e) => setSelectedTeamId(e.target.value)}
           >
             <MenuItem value="">None</MenuItem>
-            {teams.map((t) => (
-              <MenuItem key={t.id} value={t.id}>
-                {t.name}
-              </MenuItem>
-            ))}
+            {teams
+              .filter((t) => t.status === 'Active')
+              .map((t) => (
+                <MenuItem key={t.id} value={t.id}>
+                  {t.name}
+                </MenuItem>
+              ))}
           </TextField>
           <Autocomplete
             multiple
@@ -411,6 +688,42 @@ export const WorkflowExecutionPanel: React.FC<Props> = ({
           </Button>
           <Button variant="contained" onClick={handleReassign} disabled={submitting}>
             {submitting ? 'Saving...' : 'Save Assignment'}
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      <Dialog open={designOpen} onClose={() => !submitting && setDesignOpen(false)} maxWidth="sm" fullWidth>
+        <DialogTitle>Submit Design for Review ({recordNumber})</DialogTitle>
+        <DialogContent sx={{ display: 'flex', flexDirection: 'column', gap: 2, pt: '12px !important' }}>
+          <TextField
+            size="small"
+            label="Design File Link / Attachment URL"
+            placeholder="https://drive.google.com/... or local/UNC file path"
+            value={designFileUrl}
+            onChange={(e) => setDesignFileUrl(e.target.value)}
+            required
+          />
+          <TextField
+            size="small"
+            label="File Name (Optional)"
+            value={designFileName}
+            onChange={(e) => setDesignFileName(e.target.value)}
+          />
+          <TextField
+            size="small"
+            label="Submission Remarks"
+            value={designRemarks}
+            onChange={(e) => setDesignRemarks(e.target.value)}
+            multiline
+            rows={2}
+          />
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setDesignOpen(false)} disabled={submitting}>
+            Cancel
+          </Button>
+          <Button variant="contained" onClick={handleSubmitDesign} disabled={submitting || !designFileUrl.trim()}>
+            {submitting ? 'Submitting...' : 'Submit for Review'}
           </Button>
         </DialogActions>
       </Dialog>

@@ -1,7 +1,6 @@
 import React, { useState } from 'react';
 import {
   Alert,
-  Autocomplete,
   Box,
   Button,
   Card,
@@ -42,10 +41,10 @@ import { recordAuditLog } from '@/services/operations/auditService';
 import { useAuthStore } from '@/stores/authStore';
 import { useUiStore } from '@/stores/uiStore';
 import { getTerminology } from '@/utils/terminology';
-import { UserProfile } from '@/types/auth';
 import { PriorityLevel, WorkflowNotificationEvent, WorkRequestCategory } from '@/types/work';
+import { CategoryApprovalInlinePanel } from './CategoryApprovalInlinePanel';
 import { CategoryStatusesPanel } from './CategoryStatusesPanel';
-import { CategoryPersonnelPanel } from './CategoryPersonnelPanel';
+import { SimpleWorkflowBuilder } from './SimpleWorkflowBuilder';
 
 const CATEGORY_COLORS = ['#1976d2', '#2e7d32', '#ed6c02', '#9c27b0', '#0288d1', '#d32f2f', '#455a64'];
 
@@ -82,8 +81,6 @@ export const WorkCategoriesPage: React.FC = () => {
   const [color, setColor] = useState('#1976d2');
   const [defaultDepartmentId, setDefaultDepartmentId] = useState('');
   const [defaultTeamId, setDefaultTeamId] = useState('');
-  const [coordinatorUid, setCoordinatorUid] = useState('');
-  const [defaultPersonnelUids, setDefaultPersonnelUids] = useState<string[]>([]);
   const [workOrderPolicy, setWorkOrderPolicy] = useState<WorkRequestCategory['workOrderPolicy']>('AutomaticAfterApproval');
   const [defaultPriority, setDefaultPriority] = useState<PriorityLevel>('Medium');
   const [allowedPriorities, setAllowedPriorities] = useState<PriorityLevel[]>(['Low', 'Medium', 'High', 'Critical']);
@@ -117,7 +114,9 @@ export const WorkCategoriesPage: React.FC = () => {
     queryKey: ['departments'],
     queryFn: async () => {
       const snap = await getDocs(collection(db, 'departments'));
-      return snap.docs.map((d) => ({ id: d.id, ...d.data() }) as { id: string; name: string });
+      return snap.docs
+        .map((d) => ({ id: d.id, ...d.data() }) as { id: string; name: string; status?: string })
+        .filter((d) => d.status === 'Active');
     },
   });
 
@@ -125,19 +124,11 @@ export const WorkCategoriesPage: React.FC = () => {
     queryKey: ['teams'],
     queryFn: async () => {
       const snap = await getDocs(collection(db, 'teams'));
-      return snap.docs.map((d) => ({ id: d.id, ...d.data() }) as { id: string; name: string });
+      return snap.docs
+        .map((d) => ({ id: d.id, ...d.data() }) as { id: string; name: string; status?: string })
+        .filter((t) => t.status === 'Active');
     },
   });
-
-  const { data: users = [] } = useQuery({
-    queryKey: ['users'],
-    queryFn: async () => {
-      const snap = await getDocs(collection(db, 'users'));
-      return snap.docs.map((d) => ({ uid: d.id, ...d.data() }) as UserProfile);
-    },
-  });
-
-  const activeUsers = users.filter((u) => u.status === 'Active');
 
   const openCreate = () => {
     setEditingCategory(null);
@@ -148,8 +139,6 @@ export const WorkCategoriesPage: React.FC = () => {
     setColor('#1976d2');
     setDefaultDepartmentId('');
     setDefaultTeamId('');
-    setCoordinatorUid('');
-    setDefaultPersonnelUids([]);
     setWorkOrderPolicy('AutomaticAfterApproval');
     setDefaultPriority('Medium');
     setAllowedPriorities(['Low', 'Medium', 'High', 'Critical']);
@@ -180,8 +169,6 @@ export const WorkCategoriesPage: React.FC = () => {
     setColor(cat.color ?? '#1976d2');
     setDefaultDepartmentId(cat.defaultDepartmentId ?? '');
     setDefaultTeamId(cat.defaultTeamId ?? '');
-    setCoordinatorUid(cat.coordinatorUid ?? '');
-    setDefaultPersonnelUids(cat.defaultPersonnelUids ?? []);
     setWorkOrderPolicy(cat.workOrderPolicy ?? 'AutomaticAfterApproval');
     const initialAllowed =
       cat.allowedPriorities && cat.allowedPriorities.length > 0
@@ -229,8 +216,6 @@ export const WorkCategoriesPage: React.FC = () => {
         color,
         defaultDepartmentId,
         defaultTeamId,
-        coordinatorUid,
-        defaultPersonnelUids,
         defaultPriority,
         allowedPriorities: allowedPriorities.includes(defaultPriority)
           ? allowedPriorities
@@ -505,13 +490,12 @@ export const WorkCategoriesPage: React.FC = () => {
             <Tab label="A. General Info" />
             <Tab label="B. Work Statuses" disabled={!editingCategory} />
             <Tab label="C. Workflow" disabled={!editingCategory} />
-            <Tab label="D. Personnel" disabled={!editingCategory} />
-            <Tab label="E. Approvals & Notifications" />
+            <Tab label="D. Approvals & Notifications" />
           </Tabs>
 
           {!editingCategory && (
             <Alert severity="info">
-              Save General Information first to unlock Category Statuses, Workflow Builder, and Personnel Rules.
+              Save General Information first to unlock Category Statuses and Workflow Builder.
             </Alert>
           )}
 
@@ -773,91 +757,49 @@ export const WorkCategoriesPage: React.FC = () => {
 
           {activeTab === 2 && editingCategory && (
             <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-              <Alert severity="info">
-                Each {workCategorySingular.toLowerCase()} maintains its own versioned operational workflow (Draft → Published → Archived). Ongoing transactions keep their original version.
-              </Alert>
-              <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, flexWrap: 'wrap' }}>
-                <Chip
-                  label={
-                    editingCategory.activeWorkflowVersionNumber
-                      ? `Published Workflow: v${editingCategory.activeWorkflowVersionNumber}`
-                      : 'No Published Workflow Yet'
-                  }
-                  color={editingCategory.activeWorkflowVersionNumber ? 'success' : 'warning'}
-                />
+              <SimpleWorkflowBuilder
+                categoryId={editingCategory.id}
+                categoryName={editingCategory.name}
+                canManage={canManage}
+              />
+              <Divider />
+              <Box sx={{ display: 'flex', justifyContent: 'flex-end' }}>
                 <Button
-                  variant="contained"
+                  size="small"
+                  variant="text"
                   startIcon={<AccountTree />}
                   onClick={() => {
                     setOpen(false);
                     navigate(`/workflow/designer?categoryId=${editingCategory.id}`);
                   }}
                 >
-                  Open Visual Workflow Builder
+                  Open Advanced Workflow Designer
                 </Button>
               </Box>
             </Box>
           )}
 
-          {activeTab === 3 && editingCategory && (
-            <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-              <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr' }, gap: 1.5 }}>
-                <TextField
-                  select
-                  label="Designated Category Coordinator"
-                  value={coordinatorUid}
-                  onChange={(e) => setCoordinatorUid(e.target.value)}
-                >
-                  <MenuItem value="">None</MenuItem>
-                  {activeUsers.map((u) => (
-                    <MenuItem key={u.uid} value={u.uid}>
-                      {u.firstName} {u.lastName}
-                    </MenuItem>
-                  ))}
-                </TextField>
-                <Autocomplete
-                  multiple
-                  options={activeUsers}
-                  value={activeUsers.filter((u) => defaultPersonnelUids.includes(u.uid))}
-                  onChange={(_, val) => setDefaultPersonnelUids(val.map((v) => v.uid))}
-                  getOptionLabel={(u) => `${u.firstName} ${u.lastName}`}
-                  isOptionEqualToValue={(a, b) => a.uid === b.uid}
-                  renderInput={(params) => <TextField {...params} label="Default Assigned Personnel" />}
-                />
-              </Box>
-              <Divider />
-              <CategoryPersonnelPanel
-                categoryId={editingCategory.id}
-                categoryName={editingCategory.name}
-                users={users}
-                departments={departments}
-                teams={teams}
-                canManage={canManage}
-              />
-            </Box>
-          )}
-
-          {activeTab === 4 && (
+          {activeTab === 3 && (
             <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
               {editingCategory && (
-                <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, flexWrap: 'wrap' }}>
-                  <Chip
-                    label={
-                      editingCategory.activeApprovalVersionNumber
-                        ? `Published Approval Workflow: v${editingCategory.activeApprovalVersionNumber}`
-                        : 'No Published Category Approval Version'
-                    }
-                    color={editingCategory.activeApprovalVersionNumber ? 'secondary' : 'default'}
-                  />
+                <CategoryApprovalInlinePanel
+                  categoryId={editingCategory.id}
+                  categoryName={editingCategory.name}
+                  canManage={canManage}
+                />
+              )}
+              {editingCategory && (
+                <Box sx={{ display: 'flex', justifyContent: 'flex-end' }}>
                   <Button
-                    variant="outlined"
+                    size="small"
+                    variant="text"
                     startIcon={<Policy />}
                     onClick={() => {
                       setOpen(false);
                       navigate(`/workflow/approvals?categoryId=${editingCategory.id}`);
                     }}
                   >
-                    Open Category Approval Designer
+                    Open Advanced Conditional Approval Rules
                   </Button>
                 </Box>
               )}
@@ -905,7 +847,7 @@ export const WorkCategoriesPage: React.FC = () => {
           <Button onClick={() => setOpen(false)} disabled={saving}>
             Close
           </Button>
-          {(activeTab === 0 || activeTab === 3 || activeTab === 4) && (
+          {(activeTab === 0 || activeTab === 3) && (
             <Button variant="contained" onClick={handleSave} disabled={saving || !name.trim()}>
               {saving ? 'Saving...' : editingCategory ? 'Save Configuration' : 'Create & Continue'}
             </Button>

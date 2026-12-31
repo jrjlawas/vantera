@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   Box,
   Button,
@@ -10,14 +10,15 @@ import {
   DialogTitle,
   Divider,
   Drawer,
+  InputAdornment,
   LinearProgress,
   MenuItem,
   Slider,
   TextField,
   Typography,
 } from '@mui/material';
-import { DataGrid, GridColDef } from '@mui/x-data-grid';
-import { Add, Print, QrCode2, Save, Tune } from '@mui/icons-material';
+import { DataGrid, GridColDef, GridToolbar } from '@mui/x-data-grid';
+import { Add, Print, QrCode2, Save, Search, Tune } from '@mui/icons-material';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { collection, getDocs, limit, orderBy, query, where } from 'firebase/firestore';
 import { useNavigate } from 'react-router-dom';
@@ -27,10 +28,11 @@ import {
   regenerateReceiptForRecord,
   updateWorkOrderExecution,
 } from '@/services/operations/workService';
+import { computeWorkflowProgressPercent } from '@/services/operations/workflowEngineService';
 import { HalfA4ReceiptDialog, ReceiptViewData } from '@/components/dialogs/HalfA4ReceiptDialog';
 import { LoadingOverlay } from '@/components/feedback/LoadingOverlay';
 import { SearchableSelect } from '@/components/forms/SearchableSelect';
-import { Asset, PriorityLevel, WorkOrder, WorkOrderStatus, WorkRequestCategory } from '@/types/work';
+import { Asset, PriorityLevel, WorkOrder, WorkOrderStatus, WorkRequestCategory, WorkWorkflowInstance } from '@/types/work';
 import { useAuthStore } from '@/stores/authStore';
 import { useUiStore } from '@/stores/uiStore';
 import { getTerminology } from '@/utils/terminology';
@@ -41,6 +43,12 @@ export const WorkOrdersPage: React.FC = () => {
   const { profile, hasPermission } = useAuthStore();
   const { businessProfile } = useUiStore();
   const { assetSingular, assetPlural, workCategorySingular } = getTerminology(businessProfile);
+  const [searchFilter, setSearchFilter] = useState('');
+  const [categoryFilter, setCategoryFilter] = useState('ALL');
+  const [statusFilter, setStatusFilter] = useState('ALL');
+  const [priorityFilter, setPriorityFilter] = useState('ALL');
+  const [sourceFilter, setSourceFilter] = useState('ALL');
+
   const canCreate = hasPermission('work_orders', 'orders', 'Create');
   const canConfigFields =
     hasPermission('workflow_management', 'configure_fields', 'Manage') ||
@@ -79,6 +87,40 @@ export const WorkOrdersPage: React.FC = () => {
       return snap.docs.map((d) => ({ id: d.id, ...d.data() }) as WorkOrder);
     },
   });
+
+  const { data: workflowProgressByWoId = new Map<string, number>() } = useQuery({
+    queryKey: ['work-orders-workflow-progress'],
+    queryFn: async () => {
+      const snap = await getDocs(
+        query(collection(db, 'workWorkflowInstances'), where('recordType', '==', 'workOrder')),
+      );
+      const map = new Map<string, number>();
+      snap.docs.forEach((d) => {
+        const inst = d.data() as WorkWorkflowInstance;
+        const pct = computeWorkflowProgressPercent(inst.stepProgress, inst.currentStepId, inst.state);
+        if (inst.recordId) map.set(inst.recordId, pct);
+        if (inst.workOrderId) map.set(inst.workOrderId, pct);
+      });
+      return map;
+    },
+  });
+
+  const filteredOrders = useMemo(() => {
+    const q = searchFilter.trim().toLowerCase();
+    return orders.filter((o) => {
+      if (categoryFilter !== 'ALL' && o.categoryId !== categoryFilter) return false;
+      if (statusFilter !== 'ALL' && o.status !== statusFilter) return false;
+      if (priorityFilter !== 'ALL' && o.priority !== priorityFilter) return false;
+      if (sourceFilter !== 'ALL' && o.source !== sourceFilter) return false;
+      if (!q) return true;
+      return (
+        (o.workOrderNumber ?? '').toLowerCase().includes(q) ||
+        (o.title ?? '').toLowerCase().includes(q) ||
+        (o.linkedWorkRequestNumber ?? '').toLowerCase().includes(q) ||
+        (o.categoryName ?? '').toLowerCase().includes(q)
+      );
+    });
+  }, [orders, searchFilter, categoryFilter, statusFilter, priorityFilter, sourceFilter]);
 
   const { data: categories = [] } = useQuery({
     queryKey: ['work-categories'],
@@ -163,12 +205,16 @@ export const WorkOrdersPage: React.FC = () => {
       field: 'progressPercent',
       headerName: 'Progress',
       width: 140,
-      renderCell: (p) => (
-        <Box sx={{ width: '100%', display: 'flex', alignItems: 'center', gap: 1 }}>
-          <LinearProgress variant="determinate" value={Number(p.value ?? 0)} sx={{ flex: 1, height: 6, borderRadius: 3 }} />
-          <Typography variant="caption">{p.value ?? 0}%</Typography>
-        </Box>
-      ),
+      valueGetter: (_, row) => workflowProgressByWoId.get(row.id) ?? row.progressPercent ?? 0,
+      renderCell: (p) => {
+        const pct = Number(p.value ?? 0);
+        return (
+          <Box sx={{ width: '100%', display: 'flex', alignItems: 'center', gap: 1 }}>
+            <LinearProgress variant="determinate" value={pct} sx={{ flex: 1, height: 6, borderRadius: 3 }} />
+            <Typography variant="caption">{pct}%</Typography>
+          </Box>
+        );
+      },
     },
     {
       field: 'totalCost',
@@ -216,13 +262,88 @@ export const WorkOrdersPage: React.FC = () => {
         </Box>
       </Box>
 
-      <Card>
+      <Card sx={{ p: 2, display: 'flex', flexDirection: 'column', gap: 1.5 }}>
+        <Box sx={{ display: 'flex', gap: 1.5, flexWrap: 'wrap', alignItems: 'center' }}>
+          <TextField
+            size="small"
+            placeholder="Search work orders (WO #, title, linked WR #)..."
+            value={searchFilter}
+            onChange={(e) => setSearchFilter(e.target.value)}
+            sx={{ flex: 1, minWidth: 220 }}
+            InputProps={{
+              startAdornment: (
+                <InputAdornment position="start">
+                  <Search fontSize="small" />
+                </InputAdornment>
+              ),
+            }}
+          />
+          <TextField
+            select
+            size="small"
+            label={workCategorySingular}
+            value={categoryFilter}
+            onChange={(e) => setCategoryFilter(e.target.value)}
+            sx={{ minWidth: 165 }}
+          >
+            <MenuItem value="ALL">All Categories</MenuItem>
+            {categories.map((c) => (
+              <MenuItem key={c.id} value={c.id}>
+                {c.name}
+              </MenuItem>
+            ))}
+          </TextField>
+          <TextField
+            select
+            size="small"
+            label="Status"
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value)}
+            sx={{ minWidth: 150 }}
+          >
+            <MenuItem value="ALL">All Statuses</MenuItem>
+            {Array.from(new Set(orders.map((o) => o.status))).map((st) => (
+              <MenuItem key={st} value={st}>
+                {st}
+              </MenuItem>
+            ))}
+          </TextField>
+          <TextField
+            select
+            size="small"
+            label="Priority"
+            value={priorityFilter}
+            onChange={(e) => setPriorityFilter(e.target.value)}
+            sx={{ minWidth: 135 }}
+          >
+            <MenuItem value="ALL">All Priorities</MenuItem>
+            {Array.from(new Set(orders.map((o) => o.priority))).map((pr) => (
+              <MenuItem key={pr} value={pr}>
+                {pr}
+              </MenuItem>
+            ))}
+          </TextField>
+          <TextField
+            select
+            size="small"
+            label="Source"
+            value={sourceFilter}
+            onChange={(e) => setSourceFilter(e.target.value)}
+            sx={{ minWidth: 130 }}
+          >
+            <MenuItem value="ALL">All Sources</MenuItem>
+            <MenuItem value="Converted">Converted</MenuItem>
+            <MenuItem value="Direct">Direct</MenuItem>
+          </TextField>
+        </Box>
         <DataGrid
-          rows={orders}
+          rows={filteredOrders}
           columns={columns}
           loading={isLoading}
           autoHeight
           pageSizeOptions={[25, 50]}
+          slots={{ toolbar: GridToolbar }}
+          slotProps={{ toolbar: { showQuickFilter: true } }}
           onRowClick={(p) => navigate(`/work-orders/${p.row.id}`)}
           sx={{ cursor: 'pointer' }}
         />

@@ -114,6 +114,14 @@ export interface WorkRequest {
   serviceItems?: ServiceRequestItem[];
   fieldSnapshots?: Record<string, unknown>;
   internalRemarks?: string;
+  rejectionReason?: string;
+  rejectedByUid?: string;
+  rejectedByName?: string;
+  rejectedAt?: TimestampLike | string;
+  returnedToCreator?: boolean;
+  clarificationNotes?: string;
+  attachmentLink?: string;
+  resubmittedAt?: TimestampLike | string;
   approvalStatus: 'Not Required' | 'Pending' | 'Partially Approved' | 'Approved' | 'Rejected';
   approvalTag?: string;
   approvalInstanceId?: string;
@@ -125,6 +133,10 @@ export interface WorkRequest {
   assignedPersonnelUids?: string[];
   paymentStatus: PaymentStatus;
   serviceCounterTransactionId?: string;
+  originCounterUserId?: string;
+  originCounterUserName?: string;
+  originTransactionId?: string;
+  originalWorkRequestId?: string;
   linkedWorkOrderId?: string;
   linkedWorkOrderNumber?: string;
   linkedWorkOrders?: { workOrderId: string; workOrderNumber: string; serviceItemId?: string; title?: string }[];
@@ -148,6 +160,10 @@ export interface WorkOrder {
   source: 'Converted' | 'Direct';
   linkedWorkRequestId?: string;
   linkedWorkRequestNumber?: string;
+  originCounterUserId?: string;
+  originCounterUserName?: string;
+  originTransactionId?: string;
+  originalWorkRequestId?: string;
   departmentId?: string;
   teamId?: string;
   supervisorUid?: string;

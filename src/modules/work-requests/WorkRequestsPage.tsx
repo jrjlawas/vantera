@@ -12,12 +12,13 @@ import {
   Divider,
   Drawer,
   IconButton,
+  InputAdornment,
   MenuItem,
   TextField,
   Typography,
 } from '@mui/material';
-import { DataGrid, GridColDef } from '@mui/x-data-grid';
-import { Add, CheckCircle, DeleteOutline, Engineering, Print, QrCode2, Rule, Tune } from '@mui/icons-material';
+import { DataGrid, GridColDef, GridToolbar } from '@mui/x-data-grid';
+import { Add, CheckCircle, DeleteOutline, Engineering, Print, QrCode2, Rule, Search, Tune } from '@mui/icons-material';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { collection, doc, getDoc, getDocs, limit, orderBy, query, where } from 'firebase/firestore';
 import { useNavigate } from 'react-router-dom';
@@ -46,6 +47,12 @@ export const WorkRequestsPage: React.FC = () => {
   const { profile, hasPermission } = useAuthStore();
   const { businessProfile } = useUiStore();
   const { assetSingular, assetPlural, workCategorySingular } = getTerminology(businessProfile);
+  const [searchFilter, setSearchFilter] = useState('');
+  const [categoryFilter, setCategoryFilter] = useState('ALL');
+  const [statusFilter, setStatusFilter] = useState('ALL');
+  const [priorityFilter, setPriorityFilter] = useState('ALL');
+  const [sourceFilter, setSourceFilter] = useState('ALL');
+
   const canCreate = hasPermission('work_requests', 'requests', 'Create');
   const canApprove = hasPermission('work_requests', 'requests', 'Approve');
   const canCreateWo = hasPermission('work_orders', 'orders', 'Create');
@@ -370,14 +377,103 @@ export const WorkRequestsPage: React.FC = () => {
         </Box>
       </Box>
 
-      <Card>
+      <Card sx={{ p: 2, display: 'flex', flexDirection: 'column', gap: 1.5 }}>
+        <Box sx={{ display: 'flex', gap: 1.5, flexWrap: 'wrap', alignItems: 'center' }}>
+          <TextField
+            size="small"
+            placeholder="Search work requests (request #, title, requester)..."
+            value={searchFilter}
+            onChange={(e) => setSearchFilter(e.target.value)}
+            sx={{ flex: 1, minWidth: 220 }}
+            InputProps={{
+              startAdornment: (
+                <InputAdornment position="start">
+                  <Search fontSize="small" />
+                </InputAdornment>
+              ),
+            }}
+          />
+          <TextField
+            select
+            size="small"
+            label={workCategorySingular}
+            value={categoryFilter}
+            onChange={(e) => setCategoryFilter(e.target.value)}
+            sx={{ minWidth: 165 }}
+          >
+            <MenuItem value="ALL">All Categories</MenuItem>
+            {categories.map((c) => (
+              <MenuItem key={c.id} value={c.id}>
+                {c.name}
+              </MenuItem>
+            ))}
+          </TextField>
+          <TextField
+            select
+            size="small"
+            label="Status"
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value)}
+            sx={{ minWidth: 150 }}
+          >
+            <MenuItem value="ALL">All Statuses</MenuItem>
+            {Array.from(new Set(requests.map((r) => r.status))).map((st) => (
+              <MenuItem key={st} value={st}>
+                {st}
+              </MenuItem>
+            ))}
+          </TextField>
+          <TextField
+            select
+            size="small"
+            label="Priority"
+            value={priorityFilter}
+            onChange={(e) => setPriorityFilter(e.target.value)}
+            sx={{ minWidth: 135 }}
+          >
+            <MenuItem value="ALL">All Priorities</MenuItem>
+            {Array.from(new Set(requests.map((r) => r.priority))).map((pr) => (
+              <MenuItem key={pr} value={pr}>
+                {pr}
+              </MenuItem>
+            ))}
+          </TextField>
+          <TextField
+            select
+            size="small"
+            label="Source"
+            value={sourceFilter}
+            onChange={(e) => setSourceFilter(e.target.value)}
+            sx={{ minWidth: 140 }}
+          >
+            <MenuItem value="ALL">All Sources</MenuItem>
+            <MenuItem value="Service Counter">Service Counter</MenuItem>
+            <MenuItem value="Internal">Internal</MenuItem>
+            <MenuItem value="External">External</MenuItem>
+          </TextField>
+        </Box>
         <DataGrid
-          rows={requests}
+          rows={requests.filter((r) => {
+            if (categoryFilter !== 'ALL' && r.categoryId !== categoryFilter) return false;
+            if (statusFilter !== 'ALL' && r.status !== statusFilter) return false;
+            if (priorityFilter !== 'ALL' && r.priority !== priorityFilter) return false;
+            if (sourceFilter !== 'ALL' && r.source !== sourceFilter) return false;
+            const q = searchFilter.trim().toLowerCase();
+            if (!q) return true;
+            return (
+              (r.requestNumber ?? '').toLowerCase().includes(q) ||
+              (r.title ?? '').toLowerCase().includes(q) ||
+              (r.requesterName ?? '').toLowerCase().includes(q) ||
+              (r.categoryName ?? '').toLowerCase().includes(q)
+            );
+          })}
           columns={columns}
           loading={isLoading}
           autoHeight
           pageSizeOptions={[25, 50]}
           initialState={{ pagination: { paginationModel: { pageSize: 25 } } }}
+          slots={{ toolbar: GridToolbar }}
+          slotProps={{ toolbar: { showQuickFilter: true } }}
           onRowClick={(p) => navigate(`/work-requests/${p.row.id}`)}
           sx={{ cursor: 'pointer' }}
         />

@@ -7,6 +7,7 @@ import {
   Chip,
   Divider,
   Drawer,
+  InputAdornment,
   MenuItem,
   Table,
   TableBody,
@@ -17,7 +18,7 @@ import {
   TextField,
   Typography,
 } from '@mui/material';
-import { Download, Refresh } from '@mui/icons-material';
+import { Download, Refresh, Search } from '@mui/icons-material';
 import {
   collection,
   DocumentSnapshot,
@@ -68,6 +69,7 @@ export const AuditLogsPage: React.FC = () => {
   const [logs, setLogs] = useState<AuditLogEntry[]>([]);
   const [pageSize, setPageSize] = useState<25 | 50 | 100>(25);
   const [moduleFilter, setModuleFilter] = useState('');
+  const [searchFilter, setSearchFilter] = useState('');
   const [lastDoc, setLastDoc] = useState<DocumentSnapshot | null>(null);
   const [hasMore, setHasMore] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -125,6 +127,20 @@ export const AuditLogsPage: React.FC = () => {
           </Typography>
         </Box>
         <Box sx={{ display: 'flex', gap: 1.5, alignItems: 'center', flexWrap: 'wrap' }}>
+          <TextField
+            size="small"
+            placeholder="Search actor, action, or summary..."
+            value={searchFilter}
+            onChange={(e) => setSearchFilter(e.target.value)}
+            sx={{ minWidth: 220 }}
+            InputProps={{
+              startAdornment: (
+                <InputAdornment position="start">
+                  <Search fontSize="small" />
+                </InputAdornment>
+              ),
+            }}
+          />
           <TextField
             select
             size="small"
@@ -191,7 +207,18 @@ export const AuditLogsPage: React.FC = () => {
               </TableRow>
             </TableHead>
             <TableBody>
-              {logs.map((row) => {
+              {logs
+                .filter((row) => {
+                  const q = searchFilter.trim().toLowerCase();
+                  if (!q) return true;
+                  return (
+                    (row.actorName ?? '').toLowerCase().includes(q) ||
+                    (row.action ?? '').toLowerCase().includes(q) ||
+                    (row.description ?? '').toLowerCase().includes(q) ||
+                    (row.targetDisplayName ?? '').toLowerCase().includes(q)
+                  );
+                })
+                .map((row) => {
                 const { date, time } = formatAuditDate(row.timestamp);
                 return (
                   <TableRow

@@ -34,21 +34,48 @@ import { db } from '@/services/firebase/config';
 import {
   getCategoryStatuses,
   publishWorkflowVersion,
+  saveCategoryStatus,
   saveWorkflowDraft,
 } from '@/services/operations/workflowEngineService';
 import { useAuthStore } from '@/stores/authStore';
-import { UserProfile } from '@/types/auth';
+import { Role, UserProfile } from '@/types/auth';
 import {
   ApprovalStage,
   EscalationActionType,
+  StageAssignmentType,
+  StatusClassification,
   WorkCategoryWorkflowVersion,
   WorkflowConditionField,
   WorkflowConditionOperator,
   WorkflowConditionRule,
+  WorkflowResponsibility,
   WorkflowStep,
   WorkflowTransition,
   WorkRequestCategory,
 } from '@/types/work';
+
+const ASSIGNMENT_TYPES: { value: StageAssignmentType; label: string }[] = [
+  { value: 'FIXED_USER', label: 'A. Fixed User Assignment' },
+  { value: 'ROLE_BASED', label: 'B. Role-Based Assignment' },
+  { value: 'PREVIOUS_STAGE_ACTOR', label: 'C. Previous Stage Actor' },
+  { value: 'ORIGINAL_CREATOR', label: 'D. Original Service Counter Creator' },
+  { value: 'DEPARTMENT_BASED', label: 'E. Department-Based Assignment' },
+  { value: 'WORK_ORDER_ASSIGNEE', label: 'F. Work Order Assignee' },
+  { value: 'MANAGER_APPROVER', label: 'G. Manager / Approver Assignment' },
+];
+
+const RESPONSIBILITIES: WorkflowResponsibility[] = [
+  'Service Counter Personnel',
+  'Work Request Evaluator',
+  'Work Request Approver',
+  'Work Order Manager',
+  'Designer',
+  'Design Reviewer',
+  'Design Approver',
+  'Quality Assurance Personnel',
+  'Releasing Personnel',
+  'Workflow Administrator',
+];
 
 const CONDITION_FIELDS: { value: WorkflowConditionField; label: string }[] = [
   { value: 'priority', label: 'Work Priority' },
@@ -111,7 +138,27 @@ export const WorkflowDesignerPage: React.FC = () => {
     queryKey: ['teams'],
     queryFn: async () => {
       const snap = await getDocs(collection(db, 'teams'));
-      return snap.docs.map((d) => ({ id: d.id, ...d.data() }) as { id: string; name: string });
+      return snap.docs
+        .map((d) => ({ id: d.id, ...d.data() }) as { id: string; name: string; status?: string })
+        .filter((t) => t.status === 'Active');
+    },
+  });
+
+  const { data: roles = [] } = useQuery({
+    queryKey: ['roles-designer'],
+    queryFn: async () => {
+      const snap = await getDocs(collection(db, 'roles'));
+      return snap.docs.map((d) => ({ id: d.id, ...d.data() }) as Role);
+    },
+  });
+
+  const { data: departments = [] } = useQuery({
+    queryKey: ['departments-designer'],
+    queryFn: async () => {
+      const snap = await getDocs(collection(db, 'departments'));
+      return snap.docs
+        .map((d) => ({ id: d.id, ...d.data() }) as { id: string; name: string; status?: string })
+        .filter((d) => d.status === 'Active');
     },
   });
 
@@ -431,6 +478,11 @@ export const WorkflowDesignerPage: React.FC = () => {
                     </Typography>
                     <Box sx={{ display: 'flex', gap: 0.5, flexWrap: 'wrap', mt: 0.75 }}>
                       <Chip size="small" label={st.associatedStatusName || 'No Status'} color="primary" variant="outlined" />
+                      {st.isDesignStage && <Chip size="small" label="Design Prep" color="info" />}
+                      {st.isDesignReviewStage && <Chip size="small" label="Design Review" color="secondary" />}
+                      {st.assignmentType === 'ORIGINAL_CREATOR' && (
+                        <Chip size="small" label="Origin Creator" color="secondary" variant="outlined" />
+                      )}
                       {st.approvalRequired && <Chip size="small" label="Approval" color="warning" />}
                       {st.slaHours && <Chip size="small" label={`${st.slaHours}h SLA`} variant="outlined" />}
                     </Box>
@@ -534,26 +586,141 @@ export const WorkflowDesignerPage: React.FC = () => {
                     value={selectedStep.stepName}
                     onChange={(e) => updateStep(selectedStep.id, { stepName: e.target.value })}
                   />
-                  <TextField
-                    select
-                    size="small"
-                    label="Associated Category Status"
-                    value={selectedStep.associatedStatusId}
-                    onChange={(e) => {
-                      const st = statuses.find((x) => x.id === e.target.value);
-                      updateStep(selectedStep.id, {
-                        associatedStatusId: st?.id ?? '',
-                        associatedStatusName: st?.statusName ?? '',
-                        associatedStatusCode: st?.statusCode ?? '',
-                      });
-                    }}
-                  >
-                    {statuses.map((st) => (
-                      <MenuItem key={st.id} value={st.id}>
-                        {st.statusName} ({st.classification})
-                      </MenuItem>
-                    ))}
-                  </TextField>
+                  <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.75 }}>
+                    <Autocomplete
+                      freeSolo
+                      size="small"
+                      options={statuses}
+                      value={
+                        statuses.find((x) => x.id === selectedStep.associatedStatusId) ??
+                        selectedStep.associatedStatusName ??
+                        ''
+                      }
+                      inputValue={selectedStep.associatedStatusName ?? ''}
+                      getOptionLabel={(opt) =>
+                        typeof opt === 'string' ? opt : `${opt.statusName} (${opt.classification})`
+                      }
+                      isOptionEqualToValue={(opt, val) =>
+                        typeof val === 'string' ? opt.statusName === val : opt.id === val.id
+                      }
+                      onChange={(_, val) => {
+                        if (val && typeof val !== 'string') {
+                          updateStep(selectedStep.id, {
+                            associatedStatusId: val.id,
+                            associatedStatusName: val.statusName,
+                            associatedStatusCode: val.statusCode,
+                          });
+                        } else {
+                          const rawName = typeof val === 'string' ? val : '';
+                          const code = rawName
+                            .trim()
+                            .toUpperCase()
+                            .replace(/[^A-Z0-9]+/g, '_')
+                            .replace(/^_|_$/g, '');
+                          updateStep(selectedStep.id, {
+                            associatedStatusId: code ? `custom_${code.toLowerCase()}` : '',
+                            associatedStatusName: rawName,
+                            associatedStatusCode: code,
+                          });
+                        }
+                      }}
+                      onInputChange={(_, newInputValue, reason) => {
+                        if (reason === 'input') {
+                          const matched = statuses.find(
+                            (x) => x.statusName.toLowerCase() === newInputValue.trim().toLowerCase(),
+                          );
+                          if (matched) {
+                            updateStep(selectedStep.id, {
+                              associatedStatusId: matched.id,
+                              associatedStatusName: matched.statusName,
+                              associatedStatusCode: matched.statusCode,
+                            });
+                          } else {
+                            const code = newInputValue
+                              .trim()
+                              .toUpperCase()
+                              .replace(/[^A-Z0-9]+/g, '_')
+                              .replace(/^_|_$/g, '');
+                            updateStep(selectedStep.id, {
+                              associatedStatusId: code ? `custom_${code.toLowerCase()}` : '',
+                              associatedStatusName: newInputValue,
+                              associatedStatusCode: code,
+                            });
+                          }
+                        }
+                      }}
+                      renderInput={(params) => (
+                        <TextField
+                          {...params}
+                          label="Associated Category Status"
+                          placeholder="Select or type custom status"
+                        />
+                      )}
+                    />
+                    {selectedCategoryId &&
+                      profile &&
+                      selectedStep.associatedStatusName.trim() &&
+                      !statuses.some(
+                        (x) =>
+                          x.id === selectedStep.associatedStatusId ||
+                          x.statusName.toLowerCase() === selectedStep.associatedStatusName.trim().toLowerCase(),
+                      ) && (
+                        <Button
+                          size="small"
+                          variant="text"
+                          startIcon={<Add />}
+                          sx={{ alignSelf: 'flex-start', py: 0 }}
+                          onClick={async () => {
+                            try {
+                              const statusName = selectedStep.associatedStatusName.trim();
+                              const statusCode =
+                                selectedStep.associatedStatusCode ||
+                                statusName
+                                  .toUpperCase()
+                                  .replace(/[^A-Z0-9]+/g, '_')
+                                  .replace(/^_|_$/g, '');
+                              const classification: StatusClassification = 'Custom';
+                              const savedId = await saveCategoryStatus(
+                                {
+                                  categoryId: selectedCategoryId,
+                                  statusName,
+                                  statusCode,
+                                  description: `Workflow status for ${statusName}`,
+                                  color: '#1976d2',
+                                  icon: 'label',
+                                  sequenceNumber: statuses.length + 1,
+                                  classification,
+                                  isInitial: statuses.length === 0,
+                                  isFinal: false,
+                                  isSuccessfulCompletion: false,
+                                  isCancelled: false,
+                                  requiresRemarks: selectedStep.requiresRemarks,
+                                  requiresAttachment: selectedStep.requiresAttachment,
+                                  requiresChecklist: false,
+                                  notifyAssigned: true,
+                                  notifyRequester: true,
+                                  isActive: true,
+                                },
+                                profile,
+                              );
+                              updateStep(selectedStep.id, {
+                                associatedStatusId: savedId,
+                                associatedStatusName: statusName,
+                                associatedStatusCode: statusCode,
+                              });
+                              await queryClient.invalidateQueries({
+                                queryKey: ['category-statuses', selectedCategoryId],
+                              });
+                              setSuccess(`Saved "${statusName}" to Category Statuses.`);
+                            } catch (err: unknown) {
+                              setError(err instanceof Error ? err.message : 'Failed to save category status.');
+                            }
+                          }}
+                        >
+                          Save &ldquo;{selectedStep.associatedStatusName.trim()}&rdquo; to Category Statuses
+                        </Button>
+                      )}
+                  </Box>
                   <TextField
                     select
                     size="small"
@@ -585,8 +752,147 @@ export const WorkflowDesignerPage: React.FC = () => {
                   onChange={(_, val) => updateStep(selectedStep.id, { responsiblePersonnelUids: val.map((v) => v.uid) })}
                   getOptionLabel={(u) => `${u.firstName} ${u.lastName} (@${u.username})`}
                   isOptionEqualToValue={(a, b) => a.uid === b.uid}
-                  renderInput={(params) => <TextField {...params} label="Responsible Personnel" />}
+                  renderInput={(params) => <TextField {...params} label="Responsible Personnel (Fixed / Default)" />}
                 />
+
+                <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr' }, gap: 1.5 }}>
+                  <TextField
+                    select
+                    size="small"
+                    label="Stage Assignment Type"
+                    value={selectedStep.assignmentType ?? 'FIXED_USER'}
+                    onChange={(e) =>
+                      updateStep(selectedStep.id, { assignmentType: e.target.value as StageAssignmentType })
+                    }
+                  >
+                    {ASSIGNMENT_TYPES.map((at) => (
+                      <MenuItem key={at.value} value={at.value}>
+                        {at.label}
+                      </MenuItem>
+                    ))}
+                  </TextField>
+                  <TextField
+                    select
+                    size="small"
+                    label="Workflow Responsibility"
+                    value={selectedStep.responsibility ?? ''}
+                    onChange={(e) =>
+                      updateStep(selectedStep.id, {
+                        responsibility: (e.target.value || undefined) as WorkflowResponsibility | undefined,
+                      })
+                    }
+                  >
+                    <MenuItem value="">None</MenuItem>
+                    {RESPONSIBILITIES.map((resp) => (
+                      <MenuItem key={resp} value={resp}>
+                        {resp}
+                      </MenuItem>
+                    ))}
+                  </TextField>
+
+                  {selectedStep.assignmentType === 'ROLE_BASED' && (
+                    <TextField
+                      select
+                      size="small"
+                      label="Assigned Role"
+                      value={selectedStep.assignedRoleId ?? ''}
+                      onChange={(e) => updateStep(selectedStep.id, { assignedRoleId: e.target.value })}
+                    >
+                      {roles.map((r) => (
+                        <MenuItem key={r.id} value={r.id}>
+                          {r.name}
+                        </MenuItem>
+                      ))}
+                    </TextField>
+                  )}
+
+                  {selectedStep.assignmentType === 'DEPARTMENT_BASED' && (
+                    <TextField
+                      select
+                      size="small"
+                      label="Assigned Department"
+                      value={selectedStep.assignedDepartmentId ?? ''}
+                      onChange={(e) => updateStep(selectedStep.id, { assignedDepartmentId: e.target.value })}
+                    >
+                      {departments.map((d) => (
+                        <MenuItem key={d.id} value={d.id}>
+                          {d.name}
+                        </MenuItem>
+                      ))}
+                    </TextField>
+                  )}
+
+                  <TextField
+                    select
+                    size="small"
+                    label="Fallback User (If Assignee Inactive)"
+                    value={selectedStep.fallbackUserId ?? ''}
+                    onChange={(e) => updateStep(selectedStep.id, { fallbackUserId: e.target.value })}
+                  >
+                    <MenuItem value="">None</MenuItem>
+                    {activeUsers.map((u) => (
+                      <MenuItem key={u.uid} value={u.uid}>
+                        {u.firstName} {u.lastName}
+                      </MenuItem>
+                    ))}
+                  </TextField>
+                </Box>
+
+                <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1.5, p: 1.25, borderRadius: 1.5, bgcolor: 'action.hover' }}>
+                  <FormControlLabel
+                    control={
+                      <Switch
+                        size="small"
+                        checked={Boolean(selectedStep.isDesignStage)}
+                        onChange={(e) => updateStep(selectedStep.id, { isDesignStage: e.target.checked })}
+                      />
+                    }
+                    label="Design Preparation Stage"
+                  />
+                  <FormControlLabel
+                    control={
+                      <Switch
+                        size="small"
+                        checked={Boolean(selectedStep.isDesignReviewStage)}
+                        onChange={(e) =>
+                          updateStep(selectedStep.id, {
+                            isDesignReviewStage: e.target.checked,
+                            requiresDesignApproval: e.target.checked ? true : selectedStep.requiresDesignApproval,
+                          })
+                        }
+                      />
+                    }
+                    label="Design Review Stage (Auto-Assigns Reviewer)"
+                  />
+                  <FormControlLabel
+                    control={
+                      <Switch
+                        size="small"
+                        checked={Boolean(selectedStep.requiresDesignApproval)}
+                        onChange={(e) => updateStep(selectedStep.id, { requiresDesignApproval: e.target.checked })}
+                      />
+                    }
+                    label="Lock Next Stage Until Design Approved"
+                  />
+                  {selectedStep.isDesignReviewStage && (
+                    <TextField
+                      select
+                      size="small"
+                      label="Design Rejection Behavior"
+                      value={selectedStep.rejectionBehavior ?? 'RETURN_EVALUATION'}
+                      onChange={(e) =>
+                        updateStep(selectedStep.id, {
+                          rejectionBehavior: e.target.value as WorkflowStep['rejectionBehavior'],
+                        })
+                      }
+                      sx={{ minWidth: 210 }}
+                    >
+                      <MenuItem value="RETURN_EVALUATION">Return for Evaluation</MenuItem>
+                      <MenuItem value="CANCEL_WO">Cancel Work Order</MenuItem>
+                      <MenuItem value="CUSTOM_STEP">Hold / Custom Step</MenuItem>
+                    </TextField>
+                  )}
+                </Box>
 
                 <TextField
                   size="small"

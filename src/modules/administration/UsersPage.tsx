@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   Alert,
   Avatar,
@@ -11,13 +11,14 @@ import {
   DialogContent,
   DialogTitle,
   IconButton,
+  InputAdornment,
   MenuItem,
   TextField,
   Tooltip,
   Typography,
 } from '@mui/material';
-import { DataGrid, GridColDef } from '@mui/x-data-grid';
-import { Add, Edit, LockReset, Upload } from '@mui/icons-material';
+import { DataGrid, GridColDef, GridToolbar } from '@mui/x-data-grid';
+import { Add, Edit, LockReset, Search, Upload } from '@mui/icons-material';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { collection, getDocs, limit, orderBy, query } from 'firebase/firestore';
 import { db } from '@/services/firebase/config';
@@ -41,6 +42,10 @@ export const UsersPage: React.FC = () => {
   const [feedback, setFeedback] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [searchFilter, setSearchFilter] = useState('');
+  const [roleFilter, setRoleFilter] = useState('ALL');
+  const [deptFilter, setDeptFilter] = useState('ALL');
+  const [statusFilter, setStatusFilter] = useState('ALL');
 
   const [form, setForm] = useState({
     firstName: '',
@@ -283,7 +288,24 @@ export const UsersPage: React.FC = () => {
     },
   ];
 
-  const filteredTeams = teams.filter((t) => !form.departmentId || t.departmentId === form.departmentId);
+  const activeDepartments = departments.filter((d) => d.status === 'Active');
+  const activeTeams = teams.filter((t) => t.status === 'Active');
+  const filteredTeams = activeTeams.filter((t) => !form.departmentId || t.departmentId === form.departmentId);
+
+  const filteredUsers = useMemo(() => {
+    const q = searchFilter.trim().toLowerCase();
+    return users.filter((u) => {
+      if (roleFilter !== 'ALL' && u.roleId !== roleFilter) return false;
+      if (deptFilter !== 'ALL' && (u.departmentId ?? '') !== deptFilter) return false;
+      if (statusFilter !== 'ALL' && u.status !== statusFilter) return false;
+      if (!q) return true;
+      return (
+        `${u.firstName} ${u.lastName}`.toLowerCase().includes(q) ||
+        (u.username ?? '').toLowerCase().includes(q) ||
+        (u.email ?? '').toLowerCase().includes(q)
+      );
+    });
+  }, [users, searchFilter, roleFilter, deptFilter, statusFilter]);
 
   return (
     <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2.5 }}>
@@ -306,9 +328,70 @@ export const UsersPage: React.FC = () => {
       {feedback && <Alert severity="success">{feedback}</Alert>}
       {error && !dialogOpen && <Alert severity="error">{error}</Alert>}
 
-      <Card>
+      <Card sx={{ p: 2, display: 'flex', flexDirection: 'column', gap: 1.5 }}>
+        <Box sx={{ display: 'flex', gap: 1.5, flexWrap: 'wrap', alignItems: 'center' }}>
+          <TextField
+            size="small"
+            placeholder="Search users (name, username, email)..."
+            value={searchFilter}
+            onChange={(e) => setSearchFilter(e.target.value)}
+            sx={{ flex: 1, minWidth: 220 }}
+            InputProps={{
+              startAdornment: (
+                <InputAdornment position="start">
+                  <Search fontSize="small" />
+                </InputAdornment>
+              ),
+            }}
+          />
+          <TextField
+            select
+            size="small"
+            label="Role"
+            value={roleFilter}
+            onChange={(e) => setRoleFilter(e.target.value)}
+            sx={{ minWidth: 160 }}
+          >
+            <MenuItem value="ALL">All Roles</MenuItem>
+            {roles.map((r) => (
+              <MenuItem key={r.id} value={r.id}>
+                {r.name}
+              </MenuItem>
+            ))}
+          </TextField>
+          <TextField
+            select
+            size="small"
+            label="Department"
+            value={deptFilter}
+            onChange={(e) => setDeptFilter(e.target.value)}
+            sx={{ minWidth: 160 }}
+          >
+            <MenuItem value="ALL">All Departments</MenuItem>
+            {activeDepartments.map((d) => (
+              <MenuItem key={d.id} value={d.id}>
+                {d.name}
+              </MenuItem>
+            ))}
+          </TextField>
+          <TextField
+            select
+            size="small"
+            label="Status"
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value)}
+            sx={{ minWidth: 140 }}
+          >
+            <MenuItem value="ALL">All Statuses</MenuItem>
+            {(['Active', 'Pending', 'Suspended', 'Inactive', 'Locked'] as UserStatus[]).map((st) => (
+              <MenuItem key={st} value={st}>
+                {st}
+              </MenuItem>
+            ))}
+          </TextField>
+        </Box>
         <DataGrid
-          rows={users}
+          rows={filteredUsers}
           columns={columns}
           getRowId={(r) => r.uid}
           loading={isLoading}
@@ -316,6 +399,8 @@ export const UsersPage: React.FC = () => {
           autoHeight
           pageSizeOptions={[25, 50]}
           initialState={{ pagination: { paginationModel: { pageSize: 25 } } }}
+          slots={{ toolbar: GridToolbar }}
+          slotProps={{ toolbar: { showQuickFilter: true } }}
           disableRowSelectionOnClick
         />
       </Card>
@@ -385,7 +470,7 @@ export const UsersPage: React.FC = () => {
               onChange={(e) => setForm({ ...form, departmentId: e.target.value, teamId: '' })}
             >
               <MenuItem value="">None</MenuItem>
-              {departments.map((d) => (
+              {activeDepartments.map((d) => (
                 <MenuItem key={d.id} value={d.id}>
                   {d.name}
                 </MenuItem>

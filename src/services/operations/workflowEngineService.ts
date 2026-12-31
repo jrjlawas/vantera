@@ -15,13 +15,89 @@ import {
 } from 'firebase/firestore';
 import { db } from '@/services/firebase/config';
 import { recordAuditLog } from '@/services/operations/auditService';
+
+async function appendWorkOrderActionLog(
+  workOrderId: string | undefined,
+  action: string,
+  actorUid: string,
+  actorName: string,
+  notes: string,
+) {
+  if (!workOrderId) return;
+  await setDoc(doc(collection(db, 'workOrderHistory')), {
+    workOrderId,
+    action,
+    actorUid,
+    actorName,
+    notes,
+    timestamp: serverTimestamp(),
+  });
+}
+
+export function computeWorkflowProgressPercent(
+  stepProgress: { stepId: string; state: string }[] | undefined,
+  currentStepId?: string,
+  state?: string,
+): number {
+  if (!stepProgress || stepProgress.length === 0) return 0;
+  const totalSteps = stepProgress.length;
+  if (state === 'Completed') return 100;
+  const activeIdxById = currentStepId ? stepProgress.findIndex((s) => s.stepId === currentStepId) : -1;
+  const activeIdx = activeIdxById >= 0 ? activeIdxById : stepProgress.findIndex((s) => s.state === 'Current');
+  const completedSteps = stepProgress.filter((s) => s.state === 'Completed').length;
+  const currentStepNumber = activeIdx >= 0 ? activeIdx + 1 : Math.max(1, completedSteps);
+  return Math.round((currentStepNumber / Math.max(1, totalSteps)) * 100);
+}
+
+async function syncPublicTrackingWorkflowProgress(
+  workOrderId: string,
+  progressPercent: number,
+  statusName?: string,
+) {
+  try {
+    const woSnap = await getDoc(doc(db, 'workOrders', workOrderId));
+    if (!woSnap.exists()) return;
+    const wo = woSnap.data();
+    const wrId = wo?.linkedWorkRequestId as string | undefined;
+    if (!wrId) return;
+    const wrSnap = await getDoc(doc(db, 'workRequests', wrId));
+    if (!wrSnap.exists()) return;
+    const tokenHash = wrSnap.data()?.publicTrackingTokenHash as string | undefined;
+    if (!tokenHash) return;
+    const pubRef = doc(db, 'publicTrackingTokens', tokenHash);
+    const pubSnap = await getDoc(pubRef);
+    if (!pubSnap.exists()) return;
+    const pubData = pubSnap.data() ?? {};
+    const serviceItems = (pubData.serviceItems ?? []) as Record<string, unknown>[];
+    if (serviceItems.length === 0) return;
+    const updatedItems = serviceItems.map((it) => {
+      if (it.workOrderId === workOrderId || (wo?.serviceItemId && it.id === wo.serviceItemId)) {
+        return {
+          ...it,
+          progressPercent,
+          ...(statusName ? { status: statusName } : {}),
+        };
+      }
+      return it;
+    });
+    await updateDoc(pubRef, {
+      serviceItems: updatedItems,
+      ...(statusName ? { workOrderStatus: statusName } : {}),
+    });
+  } catch {
+    // Public tracking token may not exist yet
+  }
+}
 import { UserProfile } from '@/types/auth';
 import {
   ApprovalStage,
   CategoryApprovalLevel,
   CategoryApprovalRule,
+  DesignSubmission,
   EscalationActionType,
   ReassignmentHistoryEntry,
+  StageAssignmentType,
+  StatusAssignmentMethod,
   WorkAssignment,
   WorkCategoryApprovalVersion,
   WorkCategoryStatus,
@@ -30,6 +106,7 @@ import {
   WorkflowConditionGroup,
   WorkflowConditionRule,
   WorkflowStep,
+  WorkflowTask,
   WorkflowTransition,
   WorkRequestCategory,
   WorkWorkflowInstance,
@@ -601,11 +678,63 @@ export async function publishApprovalVersion(versionId: string, actor: UserProfi
 
 // ---------- Personnel Assignment & Reassignment ----------
 
+const PRIORITY_WORKLOAD_WEIGHT: Record<string, number> = {
+  Critical: 4,
+  Urgent: 4,
+  High: 3,
+  Medium: 2,
+  Normal: 2,
+  Low: 1,
+};
+
+async function computeWeightedWorkloadByUser(): Promise<Record<string, number>> {
+  const [activeInstSnap, openWoSnap] = await Promise.all([
+    getDocs(query(collection(db, 'workWorkflowInstances'), where('state', 'in', ['Active', 'Pending Approval']))),
+    getDocs(collection(db, 'workOrders')),
+  ]);
+  const woPriorityById: Record<string, string> = {};
+  openWoSnap.docs.forEach((d) => {
+    const data = d.data();
+    if (data?.priority) woPriorityById[d.id] = String(data.priority);
+  });
+  const counts: Record<string, number> = {};
+  activeInstSnap.docs.forEach((d) => {
+    const inst = d.data() as WorkWorkflowInstance;
+    const weight = PRIORITY_WORKLOAD_WEIGHT[woPriorityById[inst.recordId] ?? 'Low'] ?? 1;
+    (inst.assignedPersonnelUids ?? []).forEach((uid) => {
+      counts[uid] = (counts[uid] ?? 0) + weight;
+    });
+  });
+  return counts;
+}
+
 export async function resolveDynamicAssignment(
   category: WorkRequestCategory,
   step: WorkflowStep | undefined,
   ctx: WorkflowEvaluationContext,
 ): Promise<{ personnelUids: string[]; teamId?: string; departmentId?: string }> {
+  if (step && step.assignmentType === 'DEPARTMENT_BASED' && step.responsiblePersonnelUids.length === 0) {
+    const [usersSnap, workloadCounts] = await Promise.all([
+      getDocs(collection(db, 'users')),
+      computeWeightedWorkloadByUser(),
+    ]);
+    const usersList = usersSnap.docs.map((d) => ({ uid: d.id, ...d.data() }) as UserProfile);
+    const deptId = step.assignedDepartmentId ?? category.defaultDepartmentId;
+    const teamId = step.responsibleTeamId ?? category.defaultTeamId;
+    const picked = resolveDepartmentStatusAssignment(
+      { departmentId: deptId, teamId, assignmentMethod: 'RANDOM_AUTOMATIC' },
+      {},
+      usersList,
+      Math.random,
+      workloadCounts,
+    );
+    return {
+      personnelUids: picked.userIds,
+      teamId,
+      departmentId: deptId,
+    };
+  }
+
   if (step && (step.responsiblePersonnelUids.length > 0 || step.responsibleTeamId)) {
     return {
       personnelUids: step.responsiblePersonnelUids,
@@ -783,10 +912,176 @@ export async function assignOrReassignWork(
     newValues: { assignedPersonnelUids: input.newPersonnelUids, teamId: input.newTeamId },
   });
 
+  if (input.recordType === 'workOrder') {
+    await appendWorkOrderActionLog(
+      input.recordId,
+      previousUids.length > 0 ? 'Workflow Reassigned' : 'Workflow Assigned',
+      actor.uid,
+      actorName,
+      `${previousUids.length > 0 ? 'Reassigned' : 'Assigned'} (${input.assignmentType})${input.remarks ? `: ${input.remarks}` : ''}`,
+    );
+  }
+
   return assignmentId;
 }
 
 // ---------- Workflow Runtime Initialization & Transitions ----------
+
+export function resolveStageAssignment(
+  step: WorkflowStep,
+  instance: Partial<WorkWorkflowInstance>,
+  users: UserProfile[],
+): { userIds: string[]; assignmentType: StageAssignmentType } {
+  const activeUsers = users.filter((u) => u.status === 'Active');
+  const activeUidSet = new Set(activeUsers.map((u) => u.uid));
+  const type = step.assignmentType ?? 'FIXED_USER';
+
+  const resolveByType = (t: StageAssignmentType): string[] => {
+    switch (t) {
+      case 'ORIGINAL_CREATOR': {
+        const originUid = instance.originCounterUserId;
+        if (originUid && (users.length === 0 || activeUidSet.has(originUid))) {
+          return [originUid];
+        }
+        return [];
+      }
+      case 'PREVIOUS_STAGE_ACTOR': {
+        const prevUid = instance.previousStageActorUid;
+        if (prevUid && (users.length === 0 || activeUidSet.has(prevUid))) {
+          return [prevUid];
+        }
+        return [];
+      }
+      case 'ROLE_BASED': {
+        if (!step.assignedRoleId) return [];
+        return activeUsers.filter((u) => u.roleId === step.assignedRoleId).map((u) => u.uid);
+      }
+      case 'DEPARTMENT_BASED': {
+        if (!step.assignedDepartmentId) return [];
+        return activeUsers.filter((u) => u.departmentId === step.assignedDepartmentId).map((u) => u.uid);
+      }
+      case 'WORK_ORDER_ASSIGNEE': {
+        return (instance.assignedPersonnelUids ?? []).filter((uid) => users.length === 0 || activeUidSet.has(uid));
+      }
+      case 'MANAGER_APPROVER': {
+        const subjectUid = instance.originCounterUserId || instance.assignedPersonnelUids?.[0];
+        const subject = users.find((u) => u.uid === subjectUid);
+        if (subject?.reportsToUid && (users.length === 0 || activeUidSet.has(subject.reportsToUid))) {
+          return [subject.reportsToUid];
+        }
+        return [];
+      }
+      case 'FIXED_USER':
+      default:
+        return (step.responsiblePersonnelUids ?? []).filter((uid) => users.length === 0 || activeUidSet.has(uid));
+    }
+  };
+
+  let resolved = resolveByType(type);
+  if (resolved.length === 0 && step.fallbackUserId && (users.length === 0 || activeUidSet.has(step.fallbackUserId))) {
+    resolved = [step.fallbackUserId];
+  } else if (resolved.length === 0 && step.fallbackAssignmentType) {
+    resolved = resolveByType(step.fallbackAssignmentType);
+  } else if (resolved.length === 0 && (step.responsiblePersonnelUids ?? []).length > 0) {
+    resolved = step.responsiblePersonnelUids;
+  }
+
+  return { userIds: Array.from(new Set(resolved)), assignmentType: type };
+}
+
+export function selectEligibleDepartmentUsers(
+  users: UserProfile[],
+  filter: { departmentId?: string; teamId?: string; requiredRoleId?: string },
+): UserProfile[] {
+  return users.filter((u) => {
+    if (u.status !== 'Active') return false;
+    if (filter.departmentId && u.departmentId !== filter.departmentId) return false;
+    if (filter.teamId && u.teamId !== filter.teamId) return false;
+    if (filter.requiredRoleId && u.roleId !== filter.requiredRoleId) return false;
+    return true;
+  });
+}
+
+export function resolveDepartmentStatusAssignment(
+  config: {
+    departmentId?: string;
+    teamId?: string;
+    assignmentMethod?: StatusAssignmentMethod;
+    defaultAssigneeUid?: string;
+    requiredRoleId?: string;
+  },
+  instance: Partial<WorkWorkflowInstance>,
+  users: UserProfile[],
+  rng: () => number = Math.random,
+  activeTaskCounts?: Record<string, number>,
+): { userIds: string[]; method: StatusAssignmentMethod; unassignedReason?: string } {
+  const method = config.assignmentMethod ?? 'MANUAL';
+  const eligible = selectEligibleDepartmentUsers(users, {
+    departmentId: config.departmentId,
+    teamId: config.teamId,
+    requiredRoleId: config.requiredRoleId,
+  });
+  const eligibleSet = new Set(eligible.map((u) => u.uid));
+
+  switch (method) {
+    case 'RANDOM_AUTOMATIC': {
+      if (eligible.length === 0) {
+        return {
+          userIds: [],
+          method,
+          unassignedReason: 'No eligible active personnel available in the configured Department/Team.',
+        };
+      }
+      let pool = eligible;
+      if (activeTaskCounts) {
+        const minCount = Math.min(...eligible.map((u) => activeTaskCounts[u.uid] ?? 0));
+        pool = eligible.filter((u) => (activeTaskCounts[u.uid] ?? 0) === minCount);
+      }
+      const idx = Math.min(pool.length - 1, Math.max(0, Math.floor(rng() * pool.length)));
+      return { userIds: [pool[idx].uid], method };
+    }
+    case 'DEFAULT_ASSIGNEE': {
+      if (config.defaultAssigneeUid) {
+        const hasDeptOrTeam = Boolean(config.departmentId || config.teamId);
+        const isEligible = hasDeptOrTeam
+          ? eligibleSet.has(config.defaultAssigneeUid)
+          : users.some((u) => u.uid === config.defaultAssigneeUid && u.status === 'Active');
+        if (isEligible) {
+          return { userIds: [config.defaultAssigneeUid], method };
+        }
+      }
+      if (eligible.length > 0) {
+        return { userIds: [eligible[0].uid], method };
+      }
+      return {
+        userIds: [],
+        method,
+        unassignedReason: 'Configured default assignee is inactive or unavailable.',
+      };
+    }
+    case 'ORIGINAL_CREATOR': {
+      const originUid = instance.originCounterUserId;
+      if (originUid && users.some((u) => u.uid === originUid && u.status === 'Active')) {
+        return { userIds: [originUid], method };
+      }
+      return {
+        userIds: [],
+        method,
+        unassignedReason: 'Original request creator is inactive or unavailable.',
+      };
+    }
+    case 'PREVIOUS_ASSIGNEE': {
+      const prevUid = instance.previousStageActorUid || instance.assignedPersonnelUids?.[0];
+      if (prevUid && users.some((u) => u.uid === prevUid && u.status === 'Active')) {
+        return { userIds: [prevUid], method };
+      }
+      return { userIds: [], method };
+    }
+    case 'MANUAL':
+    default:
+      return { userIds: [], method: 'MANUAL' };
+  }
+}
 
 export async function initializeWorkflowInstance(
   input: {
@@ -794,6 +1089,11 @@ export async function initializeWorkflowInstance(
     recordId: string;
     recordNumber: string;
     categoryId: string;
+    originCounterUserId?: string;
+    originCounterUserName?: string;
+    originTransactionId?: string;
+    originalWorkRequestId?: string;
+    workOrderId?: string;
     context: WorkflowEvaluationContext;
   },
   actor: UserProfile,
@@ -813,16 +1113,19 @@ export async function initializeWorkflowInstance(
   const resolvedAssign = await resolveDynamicAssignment(category, firstStep, input.context);
   const nowIso = new Date().toISOString();
 
-  const stepProgress: WorkWorkflowStepProgress[] = orderedSteps.map((st, idx) => ({
-    stepId: st.id,
-    stepName: st.stepName,
-    statusName: st.associatedStatusName,
-    statusCode: st.associatedStatusCode,
-    state: idx === 0 ? 'Current' : 'Pending',
-    responsiblePersonnelUids: idx === 0 ? resolvedAssign.personnelUids : st.responsiblePersonnelUids,
-    responsibleTeamId: idx === 0 ? resolvedAssign.teamId : st.responsibleTeamId,
-    ...(idx === 0 ? { startedAt: nowIso } : {}),
-  }));
+  const stepProgress: WorkWorkflowStepProgress[] = orderedSteps.map((st, idx) => {
+    const teamId = idx === 0 ? resolvedAssign.teamId : st.responsibleTeamId;
+    return {
+      stepId: st.id,
+      stepName: st.stepName,
+      statusName: st.associatedStatusName,
+      statusCode: st.associatedStatusCode,
+      state: idx === 0 ? 'Current' : 'Pending',
+      responsiblePersonnelUids: idx === 0 ? resolvedAssign.personnelUids : (st.responsiblePersonnelUids ?? []),
+      ...(teamId ? { responsibleTeamId: teamId } : {}),
+      ...(idx === 0 ? { startedAt: nowIso } : {}),
+    };
+  });
 
   const instRef = doc(collection(db, 'workWorkflowInstances'));
   const slaDueAt =
@@ -837,6 +1140,11 @@ export async function initializeWorkflowInstance(
     recordNumber: input.recordNumber,
     categoryId: category.id,
     categoryName: category.name,
+    originCounterUserId: input.originCounterUserId ?? actor.uid,
+    originCounterUserName: input.originCounterUserName ?? `${actor.firstName} ${actor.lastName}`,
+    ...(input.originTransactionId ? { originTransactionId: input.originTransactionId } : {}),
+    ...(input.originalWorkRequestId ? { originalWorkRequestId: input.originalWorkRequestId } : {}),
+    ...(input.workOrderId ? { workOrderId: input.workOrderId } : {}),
     workflowVersionId: ver.id,
     workflowVersionNumber: ver.version,
     ...(category.activeApprovalVersionId ? { approvalVersionId: category.activeApprovalVersionId } : {}),
@@ -848,6 +1156,7 @@ export async function initializeWorkflowInstance(
     currentStatusCode: firstStep.associatedStatusCode,
     ...(resolvedAssign.teamId ? { assignedTeamId: resolvedAssign.teamId } : {}),
     assignedPersonnelUids: resolvedAssign.personnelUids,
+    previousStageActorUid: actor.uid,
     stepProgress,
     ...(slaDueAt ? { slaDueAt } : {}),
     isSlaBreached: false,
@@ -860,6 +1169,38 @@ export async function initializeWorkflowInstance(
     updatedAt: serverTimestamp(),
   });
 
+  if (resolvedAssign.personnelUids.length > 0) {
+    const usersSnap = await getDocs(collection(db, 'users'));
+    const usersList = usersSnap.docs.map((d) => ({ uid: d.id, ...d.data() }) as UserProfile);
+    for (const uid of resolvedAssign.personnelUids) {
+      const targetUser = usersList.find((u) => u.uid === uid);
+      const taskRef = doc(collection(db, 'workflowTasks'));
+      await setDoc(taskRef, {
+        id: taskRef.id,
+        workRequestId: input.originalWorkRequestId ?? (input.recordType === 'workRequest' ? input.recordId : ''),
+        workOrderId: input.workOrderId ?? (input.recordType === 'workOrder' ? input.recordId : ''),
+        recordNumber: input.recordNumber,
+        workflowInstanceId: instRef.id,
+        workflowStageId: firstStep.id,
+        workflowStageName: firstStep.stepName,
+        assignedUserId: uid,
+        assignedUserName: targetUser ? `${targetUser.firstName} ${targetUser.lastName}` : uid,
+        assignedRole: firstStep.responsibility ?? '',
+        assignmentType: firstStep.assignmentType ?? 'FIXED_USER',
+        status: 'Pending',
+        assignedDate: nowIso,
+        reassignmentHistory: [],
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  }
+
+  const initProgressPct =
+    input.recordType === 'workOrder'
+      ? computeWorkflowProgressPercent(stepProgress, firstStep.id, instancePayload.state)
+      : undefined;
+
   const targetCol = input.recordType === 'workRequest' ? 'workRequests' : 'workOrders';
   await updateDoc(doc(db, targetCol, input.recordId), {
     workflowInstanceId: instRef.id,
@@ -867,11 +1208,21 @@ export async function initializeWorkflowInstance(
     workflowVersionNumber: ver.version,
     categoryStatusId: firstStep.associatedStatusId,
     categoryStatusCode: firstStep.associatedStatusCode,
-    ...(resolvedAssign.personnelUids.length > 0 && input.recordType === 'workRequest'
-      ? { assignedPersonnelUids: resolvedAssign.personnelUids }
-      : {}),
+    ...(input.recordType === 'workOrder'
+      ? {
+          status: firstStep.associatedStatusName,
+          progressPercent: initProgressPct ?? 0,
+          ...(resolvedAssign.personnelUids.length > 0 ? { technicianUids: resolvedAssign.personnelUids } : {}),
+        }
+      : resolvedAssign.personnelUids.length > 0
+        ? { assignedPersonnelUids: resolvedAssign.personnelUids }
+        : {}),
     updatedAt: serverTimestamp(),
   });
+
+  if (input.recordType === 'workOrder' && typeof initProgressPct === 'number') {
+    await syncPublicTrackingWorkflowProgress(input.recordId, initProgressPct, firstStep.associatedStatusName);
+  }
 
   await setDoc(doc(collection(db, 'workWorkflowHistory')), {
     workflowInstanceId: instRef.id,
@@ -886,6 +1237,16 @@ export async function initializeWorkflowInstance(
     remarks: `Initialized workflow "${ver.name}" v${ver.version}`,
     timestamp: serverTimestamp(),
   });
+
+  if (input.recordType === 'workOrder') {
+    await appendWorkOrderActionLog(
+      input.recordId,
+      'Workflow Initialized',
+      actor.uid,
+      `${actor.firstName} ${actor.lastName}`,
+      `Started "${ver.name}" v${ver.version} at "${firstStep.stepName}" (${firstStep.associatedStatusName})`,
+    );
+  }
 
   return { ...instancePayload, createdAt: nowIso, updatedAt: nowIso };
 }
@@ -914,6 +1275,10 @@ export async function transitionWorkflowStep(
   const targetStep = ver.steps.find((s) => s.id === input.targetStepId);
   if (!targetStep) throw new Error('Target workflow step not found.');
 
+  if ((currentStep?.isDesignReviewStage || currentStep?.requiresDesignApproval) && !inst.designApproved) {
+    throw new Error('Design Review approval is required before advancing to the next workflow stage.');
+  }
+
   const statuses = await getCategoryStatuses(inst.categoryId);
   const targetStatus = statuses.find((s) => s.id === targetStep.associatedStatusId);
 
@@ -923,6 +1288,59 @@ export async function transitionWorkflowStep(
     checklistCompleted: input.checklistCompleted,
     approvalGranted: input.approvalGranted,
   });
+
+  const [usersSnap, workloadCounts] = await Promise.all([
+    getDocs(collection(db, 'users')),
+    computeWeightedWorkloadByUser(),
+  ]);
+  const usersList = usersSnap.docs.map((d) => ({ uid: d.id, ...d.data() }) as UserProfile);
+
+  let nextPersonnelUids: string[] = [];
+  let assignmentTypeUsed: StageAssignmentType = targetStep.assignmentType ?? 'FIXED_USER';
+  let unassignedNotifyReason: string | undefined;
+
+  if (targetStatus?.assignmentMethod) {
+    const deptAssign = resolveDepartmentStatusAssignment(
+      {
+        departmentId: targetStatus.departmentId,
+        teamId: targetStatus.teamId ?? targetStep.responsibleTeamId,
+        assignmentMethod: targetStatus.assignmentMethod,
+        defaultAssigneeUid: targetStatus.defaultAssigneeUid,
+      },
+      inst,
+      usersList,
+      Math.random,
+      workloadCounts,
+    );
+    nextPersonnelUids = deptAssign.userIds;
+    unassignedNotifyReason = deptAssign.unassignedReason;
+    if (targetStatus.assignmentMethod === 'ORIGINAL_CREATOR') assignmentTypeUsed = 'ORIGINAL_CREATOR';
+    else if (targetStatus.assignmentMethod === 'PREVIOUS_ASSIGNEE') assignmentTypeUsed = 'PREVIOUS_STAGE_ACTOR';
+    else if (targetStatus.assignmentMethod === 'DEFAULT_ASSIGNEE') assignmentTypeUsed = 'FIXED_USER';
+    else if (targetStatus.assignmentMethod === 'RANDOM_AUTOMATIC') assignmentTypeUsed = 'DEPARTMENT_BASED';
+  } else {
+    const resolvedStageAssign = resolveStageAssignment(targetStep, inst, usersList);
+    assignmentTypeUsed = resolvedStageAssign.assignmentType;
+    nextPersonnelUids =
+      resolvedStageAssign.userIds.length > 0 ? resolvedStageAssign.userIds : targetStep.responsiblePersonnelUids;
+  }
+
+  if (nextPersonnelUids.length === 0 && unassignedNotifyReason) {
+    const catSnap = await getDoc(doc(db, 'workRequestCategories', inst.categoryId));
+    const coordUid = catSnap.exists() ? (catSnap.data()?.coordinatorUid as string | undefined) : undefined;
+    const notifyTarget = coordUid || actor.uid;
+    await setDoc(doc(collection(db, 'inAppNotifications')), {
+      recipientUid: notifyTarget,
+      type: 'unassigned_task',
+      title: `Unassigned Task Alert: ${inst.recordNumber}`,
+      body: `${targetStep.stepName}: ${unassignedNotifyReason}`,
+      targetPath:
+        inst.recordType === 'workRequest' ? `/work-requests/${inst.recordId}` : `/work-orders/${inst.recordId}`,
+      relatedId: inst.recordId,
+      isRead: false,
+      createdAt: serverTimestamp(),
+    });
+  }
 
   const nowIso = new Date().toISOString();
   const actorName = `${actor.firstName} ${actor.lastName}`;
@@ -944,6 +1362,7 @@ export async function transitionWorkflowStep(
       return {
         ...sp,
         state: 'Current' as const,
+        responsiblePersonnelUids: nextPersonnelUids,
         startedAt: nowIso,
       };
     }
@@ -954,7 +1373,7 @@ export async function transitionWorkflowStep(
     ? 'Cancelled'
     : targetStatus?.isFinal
       ? 'Completed'
-      : targetStep.approvalRequired
+      : targetStep.approvalRequired || targetStep.isDesignReviewStage
         ? 'Pending Approval'
         : 'Active';
 
@@ -966,22 +1385,65 @@ export async function transitionWorkflowStep(
       currentStatusName: targetStep.associatedStatusName,
       currentStatusCode: targetStep.associatedStatusCode,
       stepProgress: updatedProgress,
+      previousStageActorUid: actor.uid,
       state: nextState,
-      ...(targetStep.responsiblePersonnelUids.length > 0
-        ? { assignedPersonnelUids: targetStep.responsiblePersonnelUids }
-        : {}),
+      ...(nextPersonnelUids.length > 0 ? { assignedPersonnelUids: nextPersonnelUids } : {}),
       ...(targetStep.responsibleTeamId ? { assignedTeamId: targetStep.responsibleTeamId } : {}),
       updatedAt: serverTimestamp(),
     });
 
     const targetCol = inst.recordType === 'workRequest' ? 'workRequests' : 'workOrders';
+    const nextProgressPct = computeWorkflowProgressPercent(updatedProgress, targetStep.id, nextState);
     tx.update(doc(db, targetCol, inst.recordId), {
       categoryStatusId: targetStep.associatedStatusId,
       categoryStatusCode: targetStep.associatedStatusCode,
-      ...(inst.recordType === 'workOrder' ? { status: targetStep.associatedStatusName } : {}),
+      ...(inst.recordType === 'workOrder'
+        ? { status: targetStep.associatedStatusName, progressPercent: nextProgressPct }
+        : {}),
       updatedAt: serverTimestamp(),
     });
   });
+
+  if (inst.recordType === 'workOrder') {
+    const nextProgressPct = computeWorkflowProgressPercent(updatedProgress, targetStep.id, nextState);
+    await syncPublicTrackingWorkflowProgress(inst.recordId, nextProgressPct, targetStep.associatedStatusName);
+  }
+
+  // Create workflow task for next stage assignees (idempotent check)
+  for (const uid of nextPersonnelUids) {
+    const existingTask = await getDocs(
+      query(
+        collection(db, 'workflowTasks'),
+        where('workflowInstanceId', '==', inst.id),
+        where('workflowStageId', '==', targetStep.id),
+        where('assignedUserId', '==', uid),
+        limit(1),
+      ),
+    );
+    if (existingTask.empty) {
+      const targetUser = usersList.find((u) => u.uid === uid);
+      const taskRef = doc(collection(db, 'workflowTasks'));
+      await setDoc(taskRef, {
+        id: taskRef.id,
+        workRequestId: inst.originalWorkRequestId ?? '',
+        workOrderId: inst.workOrderId ?? (inst.recordType === 'workOrder' ? inst.recordId : ''),
+        recordNumber: inst.recordNumber,
+        workflowInstanceId: inst.id,
+        workflowStageId: targetStep.id,
+        workflowStageName: targetStep.stepName,
+        assignedUserId: uid,
+        assignedUserName: targetUser ? `${targetUser.firstName} ${targetUser.lastName}` : uid,
+        assignedRole: targetStep.responsibility ?? '',
+        assignmentType: assignmentTypeUsed,
+        status: targetStep.isDesignReviewStage ? 'For Review' : 'Pending',
+        assignedDate: nowIso,
+        previousAssigneeUid: inst.assignedPersonnelUids?.[0] ?? '',
+        reassignmentHistory: [],
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  }
 
   await setDoc(doc(collection(db, 'workWorkflowHistory')), {
     workflowInstanceId: inst.id,
@@ -1010,6 +1472,57 @@ export async function transitionWorkflowStep(
     targetDisplayName: inst.recordNumber,
     description: `Transitioned ${inst.recordNumber} from "${inst.currentStepName}" (${inst.currentStatusName}) to "${targetStep.stepName}" (${targetStep.associatedStatusName})`,
   });
+
+  if (inst.recordType === 'workOrder') {
+    await appendWorkOrderActionLog(
+      inst.recordId,
+      `Workflow: ${targetStep.associatedStatusName}`,
+      actor.uid,
+      actorName,
+      `Transitioned from "${inst.currentStepName}" (${inst.currentStatusName}) to "${targetStep.stepName}" (${targetStep.associatedStatusName})${input.remarks ? ` — ${input.remarks}` : ''}`,
+    );
+
+    if (nextState === 'Completed' || targetStatus?.isFinal || targetStep.nextStepIds.length === 0) {
+      const woSnap = await getDoc(doc(db, 'workOrders', inst.recordId));
+      const wrId =
+        inst.originalWorkRequestId ||
+        (woSnap.exists() ? (woSnap.data()?.linkedWorkRequestId as string | undefined) : undefined);
+      if (wrId) {
+        const [wrSnap, linkedWosSnap] = await Promise.all([
+          getDoc(doc(db, 'workRequests', wrId)),
+          getDocs(query(collection(db, 'workOrders'), where('linkedWorkRequestId', '==', wrId))),
+        ]);
+        if (wrSnap.exists()) {
+          const wrData = wrSnap.data();
+          const items = (wrData?.serviceItems ?? []) as { linkedWorkOrderId?: string }[];
+          const allItemsConverted = items.length === 0 || items.every((it) => Boolean(it.linkedWorkOrderId));
+          const closedSet = new Set(['completed', 'closed', 'completed & closed']);
+          const allWosClosed =
+            linkedWosSnap.docs.length > 0 &&
+            linkedWosSnap.docs.every((d) => {
+              if (d.id === inst.recordId) return true;
+              const st = String(d.data()?.status ?? '').trim().toLowerCase();
+              return closedSet.has(st);
+            });
+          if (allItemsConverted && allWosClosed && wrData?.status !== 'Closed') {
+            await updateDoc(doc(db, 'workRequests', wrId), {
+              status: 'Closed',
+              updatedAt: serverTimestamp(),
+            });
+            await setDoc(doc(collection(db, 'workRequestHistory')), {
+              workRequestId: wrId,
+              revisionNumber: wrData?.revisionNumber ?? 1,
+              action: 'Closed',
+              actorUid: actor.uid,
+              actorName,
+              publicNote: `All linked Work Orders completed & closed (${inst.recordNumber}).`,
+              timestamp: serverTimestamp(),
+            });
+          }
+        }
+      }
+    }
+  }
 }
 
 export async function triggerWorkflowEscalation(
@@ -1077,5 +1590,678 @@ export async function triggerWorkflowEscalation(
     description: `Triggered SLA escalation (${input.actionTaken}) on ${input.recordNumber}: ${input.reason}`,
   });
 
+  if (input.recordType === 'workOrder') {
+    await appendWorkOrderActionLog(
+      input.recordId,
+      'Workflow Escalated',
+      actor.uid,
+      actorName,
+      `${input.actionTaken}: ${input.reason}`,
+    );
+  }
+
   return escRef.id;
+}
+
+// ---------- Design Submission & Original-Creator Review Lifecycle ----------
+
+export async function submitDesignForReview(
+  input: {
+    workOrderId: string;
+    workOrderNumber: string;
+    workflowInstanceId: string;
+    fileUrl: string;
+    fileName?: string;
+    remarks: string;
+  },
+  actor: UserProfile,
+): Promise<{ submissionId: string; versionNumber: number; reviewerUids: string[] }> {
+  if (!input.fileUrl.trim()) throw new Error('Design file link or attachment URL is required.');
+
+  const instRef = doc(db, 'workWorkflowInstances', input.workflowInstanceId);
+  const instSnap = await getDoc(instRef);
+  if (!instSnap.exists()) throw new Error('Workflow instance not found.');
+  const inst = instSnap.data() as WorkWorkflowInstance;
+
+  const [verSnap, prevSubsSnap, usersSnap] = await Promise.all([
+    getDoc(doc(db, 'workCategoryWorkflowVersions', inst.workflowVersionId)),
+    getDocs(query(collection(db, 'designSubmissions'), where('workOrderId', '==', input.workOrderId))),
+    getDocs(collection(db, 'users')),
+  ]);
+
+  const ver = verSnap.exists() ? (verSnap.data() as WorkCategoryWorkflowVersion) : null;
+  const usersList = usersSnap.docs.map((d) => ({ uid: d.id, ...d.data() }) as UserProfile);
+  const prevSubs = prevSubsSnap.docs.map((d) => d.data() as DesignSubmission);
+  const nextVersion = prevSubs.reduce((m, s) => Math.max(m, s.versionNumber ?? 0), 0) + 1;
+  const revisionCycle = prevSubs.filter((s) => s.status === 'Revision Requested').length + 1;
+
+  const orderedSteps = ver ? [...ver.steps].sort((a, b) => a.sequence - b.sequence) : [];
+  const reviewStep =
+    orderedSteps.find((s) => s.isDesignReviewStage) ??
+    orderedSteps.find((s) => s.assignmentType === 'ORIGINAL_CREATOR');
+
+  const resolvedReviewAssign = reviewStep
+    ? resolveStageAssignment(
+        { ...reviewStep, assignmentType: reviewStep.assignmentType ?? 'ORIGINAL_CREATOR' },
+        { ...inst, previousStageActorUid: actor.uid },
+        usersList,
+      )
+    : {
+        userIds: inst.originCounterUserId ? [inst.originCounterUserId] : [],
+        assignmentType: 'ORIGINAL_CREATOR' as StageAssignmentType,
+      };
+
+  const reviewerUids =
+    resolvedReviewAssign.userIds.length > 0
+      ? resolvedReviewAssign.userIds
+      : inst.originCounterUserId
+        ? [inst.originCounterUserId]
+        : [];
+
+  const actorName = `${actor.firstName} ${actor.lastName}`;
+  const nowIso = new Date().toISOString();
+  const subRef = doc(collection(db, 'designSubmissions'));
+
+  await setDoc(subRef, {
+    id: subRef.id,
+    workOrderId: input.workOrderId,
+    workRequestId: inst.originalWorkRequestId ?? '',
+    workOrderNumber: input.workOrderNumber,
+    workflowInstanceId: inst.id,
+    versionNumber: nextVersion,
+    revisionCycle,
+    fileUrl: input.fileUrl.trim(),
+    fileName: input.fileName?.trim() || '',
+    remarks: input.remarks.trim(),
+    submittedByUid: actor.uid,
+    submittedByName: actorName,
+    submittedAt: nowIso,
+    status: 'Submitted',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+
+  // Mark any open designer tasks for this WO as Submitted
+  const designerTasksSnap = await getDocs(
+    query(
+      collection(db, 'workflowTasks'),
+      where('workflowInstanceId', '==', inst.id),
+      where('assignedUserId', '==', actor.uid),
+    ),
+  );
+  for (const td of designerTasksSnap.docs) {
+    const tData = td.data() as WorkflowTask;
+    if (tData.status === 'Pending' || tData.status === 'In Progress' || tData.status === 'Revision Requested') {
+      await updateDoc(td.ref, {
+        status: 'Submitted',
+        completedDate: nowIso,
+        actionTaken: `Submitted Design v${nextVersion}`,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  }
+
+  // Create Design Review task(s) assigned to the resolved reviewer (Original Service Counter creator)
+  for (const rUid of reviewerUids) {
+    const rUser = usersList.find((u) => u.uid === rUid);
+    const taskRef = doc(collection(db, 'workflowTasks'));
+    await setDoc(taskRef, {
+      id: taskRef.id,
+      workRequestId: inst.originalWorkRequestId ?? '',
+      workOrderId: input.workOrderId,
+      recordNumber: input.workOrderNumber,
+      workflowInstanceId: inst.id,
+      workflowStageId: reviewStep?.id ?? inst.currentStepId,
+      workflowStageName: reviewStep?.stepName ?? 'Design Review',
+      assignedUserId: rUid,
+      assignedUserName: rUser ? `${rUser.firstName} ${rUser.lastName}` : inst.originCounterUserName ?? rUid,
+      assignedRole: 'Design Reviewer',
+      assignmentType: resolvedReviewAssign.assignmentType,
+      status: 'For Review',
+      assignedDate: nowIso,
+      previousAssigneeUid: actor.uid,
+      reassignmentHistory: [
+        {
+          previousPersonnelUids: [actor.uid],
+          newPersonnelUids: reviewerUids,
+          assignedByUid: actor.uid,
+          assignedByName: actorName,
+          assignmentType: 'Automatic',
+          remarks: `Design v${nextVersion} submitted for review`,
+          timestamp: nowIso,
+        },
+      ],
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    await setDoc(doc(collection(db, 'inAppNotifications')), {
+      recipientUid: rUid,
+      type: 'design_review',
+      title: `Design Review Required: ${input.workOrderNumber}`,
+      body: `Design Review Required: Work Order ${input.workOrderNumber} has a new design submission (v${nextVersion}) awaiting your review.`,
+      targetPath: `/work-orders/${input.workOrderId}`,
+      relatedId: subRef.id,
+      isRead: false,
+      createdAt: serverTimestamp(),
+    });
+  }
+
+  const reviewIdx = reviewStep
+    ? (inst.stepProgress ?? []).findIndex((sp) => sp.stepId === reviewStep.id)
+    : -1;
+  const updatedProgress = (inst.stepProgress ?? []).map((sp, idx) => {
+    if (reviewStep && sp.stepId === reviewStep.id) {
+      return {
+        ...sp,
+        state: 'Current' as const,
+        startedAt: nowIso,
+        responsiblePersonnelUids: reviewerUids,
+        ...(reviewStep.responsibleTeamId ? { responsibleTeamId: reviewStep.responsibleTeamId } : {}),
+      };
+    }
+    if (reviewIdx > 0 && idx < reviewIdx && sp.state !== 'Completed') {
+      return { ...sp, state: 'Completed' as const, completedAt: sp.completedAt ?? nowIso, actorName };
+    }
+    return sp;
+  });
+
+  await updateDoc(instRef, {
+    stepProgress: updatedProgress,
+    assignedPersonnelUids: reviewerUids,
+    ...(reviewStep?.responsibleTeamId ? { assignedTeamId: reviewStep.responsibleTeamId } : {}),
+    ...(reviewStep ? { currentStepId: reviewStep.id, currentStepName: reviewStep.stepName } : {}),
+    ...(reviewStep?.associatedStatusId ? { currentStatusId: reviewStep.associatedStatusId } : {}),
+    ...(reviewStep?.associatedStatusName ? { currentStatusName: reviewStep.associatedStatusName } : {}),
+    ...(reviewStep?.associatedStatusCode ? { currentStatusCode: reviewStep.associatedStatusCode } : {}),
+    currentDesignVersion: nextVersion,
+    designApproved: false,
+    previousStageActorUid: actor.uid,
+    state: 'Pending Approval',
+    updatedAt: serverTimestamp(),
+  });
+
+  if (reviewStep) {
+    const reviewPct = computeWorkflowProgressPercent(updatedProgress, reviewStep.id, 'Pending Approval');
+    await updateDoc(doc(db, 'workOrders', input.workOrderId), {
+      categoryStatusId: reviewStep.associatedStatusId,
+      categoryStatusCode: reviewStep.associatedStatusCode,
+      status: reviewStep.associatedStatusName,
+      progressPercent: reviewPct,
+      updatedAt: serverTimestamp(),
+    });
+    await syncPublicTrackingWorkflowProgress(input.workOrderId, reviewPct, reviewStep.associatedStatusName);
+  }
+
+  await setDoc(doc(collection(db, 'workWorkflowHistory')), {
+    workflowInstanceId: inst.id,
+    recordType: 'workOrder',
+    recordId: input.workOrderId,
+    categoryId: inst.categoryId,
+    fromStepName: inst.currentStepName,
+    toStepName: reviewStep?.stepName ?? 'Design Review',
+    fromStatusName: inst.currentStatusName,
+    toStatusName: reviewStep?.associatedStatusName ?? 'For Design Review',
+    action: `DESIGN_SUBMITTED_V${nextVersion}`,
+    actorUid: actor.uid,
+    actorName,
+    remarks: input.remarks.trim(),
+    attachments: [input.fileUrl.trim()],
+    timestamp: serverTimestamp(),
+  });
+
+  await recordAuditLog({
+    actorUid: actor.uid,
+    actorName,
+    action: 'DESIGN_SUBMITTED',
+    module: 'Work Orders',
+    feature: 'Design Review',
+    targetRecordId: input.workOrderId,
+    targetDisplayName: input.workOrderNumber,
+    description: `Submitted Design v${nextVersion} for ${input.workOrderNumber}; assigned review to ${reviewerUids.join(', ')}`,
+  });
+
+  await appendWorkOrderActionLog(
+    input.workOrderId,
+    `Design Submitted (v${nextVersion})`,
+    actor.uid,
+    actorName,
+    `Submitted "${input.fileName?.trim() || input.fileUrl.trim()}" for review${input.remarks.trim() ? ` — ${input.remarks.trim()}` : ''}`,
+  );
+
+  return { submissionId: subRef.id, versionNumber: nextVersion, reviewerUids };
+}
+
+export async function reviewDesignSubmission(
+  input: {
+    submissionId: string;
+    decision: 'Approve' | 'Request Revision' | 'Reject';
+    remarks?: string;
+    rejectionReason?: string;
+  },
+  actor: UserProfile,
+): Promise<void> {
+  const subRef = doc(db, 'designSubmissions', input.submissionId);
+  const subSnap = await getDoc(subRef);
+  if (!subSnap.exists()) throw new Error('Design submission not found.');
+  const sub = subSnap.data() as DesignSubmission;
+
+  const instRef = doc(db, 'workWorkflowInstances', sub.workflowInstanceId);
+  const instSnap = await getDoc(instRef);
+  if (!instSnap.exists()) throw new Error('Workflow instance not found.');
+  const inst = instSnap.data() as WorkWorkflowInstance;
+
+  const verSnap = await getDoc(doc(db, 'workCategoryWorkflowVersions', inst.workflowVersionId));
+  const ver = verSnap.exists() ? (verSnap.data() as WorkCategoryWorkflowVersion) : null;
+  const orderedSteps = ver ? [...ver.steps].sort((a, b) => a.sequence - b.sequence) : [];
+  const reviewStep =
+    orderedSteps.find((s) => s.id === inst.currentStepId) ??
+    orderedSteps.find((s) => s.isDesignReviewStage);
+
+  if (
+    input.decision === 'Approve' &&
+    sub.submittedByUid === actor.uid &&
+    !reviewStep?.allowDesignerSelfApproval &&
+    actor.roleId !== 'super_admin'
+  ) {
+    throw new Error('Self-approval of your own design is prohibited.');
+  }
+  if (input.decision === 'Request Revision' && !input.remarks?.trim()) {
+    throw new Error('Revision instructions / remarks are required.');
+  }
+  if (input.decision === 'Reject' && !input.rejectionReason?.trim()) {
+    throw new Error('Rejection reason is required.');
+  }
+
+  const actorName = `${actor.firstName} ${actor.lastName}`;
+  const nowIso = new Date().toISOString();
+
+  // Resolve reviewer's open For Review task
+  const tasksSnap = await getDocs(
+    query(collection(db, 'workflowTasks'), where('workflowInstanceId', '==', inst.id)),
+  );
+  for (const td of tasksSnap.docs) {
+    const tData = td.data() as WorkflowTask;
+    if (tData.status === 'For Review') {
+      await updateDoc(td.ref, {
+        status:
+          input.decision === 'Approve'
+            ? 'Approved'
+            : input.decision === 'Request Revision'
+              ? 'Revision Requested'
+              : 'Rejected',
+        completedDate: nowIso,
+        actionTaken:
+          input.decision === 'Approve'
+            ? 'Approve Design'
+            : input.decision === 'Request Revision'
+              ? 'Request Revision'
+              : 'Reject Design',
+        remarks: input.remarks ?? input.rejectionReason ?? '',
+        updatedAt: serverTimestamp(),
+      });
+    }
+  }
+
+  if (input.decision === 'Approve') {
+    await updateDoc(subRef, {
+      status: 'Approved',
+      reviewedByUid: actor.uid,
+      reviewedByName: actorName,
+      reviewedAt: nowIso,
+      reviewRemarks: input.remarks ?? '',
+      updatedAt: serverTimestamp(),
+    });
+
+    const curIdx = orderedSteps.findIndex((s) => s.id === (reviewStep?.id ?? inst.currentStepId));
+    const nextStep = curIdx >= 0 && curIdx + 1 < orderedSteps.length ? orderedSteps[curIdx + 1] : null;
+
+    let nextPersonnelUids: string[] = [];
+    const nextTeamId: string | undefined = nextStep?.responsibleTeamId;
+    let nextAssignType: StageAssignmentType = nextStep?.assignmentType ?? 'DEPARTMENT_BASED';
+    const usersSnap = await getDocs(collection(db, 'users'));
+    const usersList = usersSnap.docs.map((d) => ({ uid: d.id, ...d.data() }) as UserProfile);
+
+    if (nextStep) {
+      if (nextStep.assignmentType === 'DEPARTMENT_BASED' && nextStep.responsiblePersonnelUids.length === 0) {
+        const workloadCounts = await computeWeightedWorkloadByUser();
+        const deptPick = resolveDepartmentStatusAssignment(
+          {
+            departmentId: nextStep.assignedDepartmentId,
+            teamId: nextStep.responsibleTeamId,
+            assignmentMethod: 'RANDOM_AUTOMATIC',
+          },
+          inst,
+          usersList,
+          Math.random,
+          workloadCounts,
+        );
+        nextPersonnelUids = deptPick.userIds;
+      } else {
+        const resolved = resolveStageAssignment(nextStep, inst, usersList);
+        nextAssignType = resolved.assignmentType;
+        nextPersonnelUids =
+          resolved.userIds.length > 0 ? resolved.userIds : nextStep.responsiblePersonnelUids;
+      }
+    }
+
+    const updatedStepProgress = (inst.stepProgress ?? []).map((sp) => {
+      if (sp.stepId === (reviewStep?.id ?? inst.currentStepId)) {
+        return { ...sp, state: 'Completed' as const, completedAt: nowIso, actorName };
+      }
+      if (nextStep && sp.stepId === nextStep.id) {
+        return {
+          ...sp,
+          state: 'Current' as const,
+          startedAt: nowIso,
+          responsiblePersonnelUids: nextPersonnelUids,
+          ...(nextTeamId ? { responsibleTeamId: nextTeamId } : {}),
+        };
+      }
+      return sp;
+    });
+
+    await updateDoc(instRef, {
+      designApproved: true,
+      previousStageActorUid: actor.uid,
+      stepProgress: updatedStepProgress,
+      ...(nextStep
+        ? {
+            currentStepId: nextStep.id,
+            currentStepName: nextStep.stepName,
+            currentStatusId: nextStep.associatedStatusId,
+            currentStatusName: nextStep.associatedStatusName,
+            currentStatusCode: nextStep.associatedStatusCode,
+            assignedPersonnelUids: nextPersonnelUids,
+            ...(nextTeamId ? { assignedTeamId: nextTeamId } : {}),
+            state: nextStep.approvalRequired ? 'Pending Approval' : 'Active',
+          }
+        : { state: 'Active' }),
+      updatedAt: serverTimestamp(),
+    });
+
+    if (nextStep) {
+      const nextState = nextStep.approvalRequired ? 'Pending Approval' : 'Active';
+      const approvedPct = computeWorkflowProgressPercent(updatedStepProgress, nextStep.id, nextState);
+      await updateDoc(doc(db, 'workOrders', sub.workOrderId), {
+        categoryStatusId: nextStep.associatedStatusId,
+        categoryStatusCode: nextStep.associatedStatusCode,
+        status: nextStep.associatedStatusName,
+        progressPercent: approvedPct,
+        updatedAt: serverTimestamp(),
+      });
+      await syncPublicTrackingWorkflowProgress(sub.workOrderId, approvedPct, nextStep.associatedStatusName);
+
+      for (const uid of nextPersonnelUids) {
+        const targetUser = usersList.find((u) => u.uid === uid);
+        const taskRef = doc(collection(db, 'workflowTasks'));
+        await setDoc(taskRef, {
+          id: taskRef.id,
+          workRequestId: sub.workRequestId ?? '',
+          workOrderId: sub.workOrderId,
+          recordNumber: sub.workOrderNumber,
+          workflowInstanceId: inst.id,
+          workflowStageId: nextStep.id,
+          workflowStageName: nextStep.stepName,
+          assignedUserId: uid,
+          assignedUserName: targetUser ? `${targetUser.firstName} ${targetUser.lastName}` : uid,
+          assignedRole: nextStep.responsibility ?? '',
+          assignmentType: nextAssignType,
+          status: 'Pending',
+          assignedDate: nowIso,
+          previousAssigneeUid: actor.uid,
+          reassignmentHistory: [],
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+
+        await setDoc(doc(collection(db, 'inAppNotifications')), {
+          recipientUid: uid,
+          type: 'task_assigned',
+          title: `Work Order Assigned: ${sub.workOrderNumber}`,
+          body: `Design approved by ${actorName}. ${sub.workOrderNumber} is now in "${nextStep.stepName}" and assigned to you.`,
+          targetPath: `/work-orders/${sub.workOrderId}`,
+          relatedId: sub.workOrderId,
+          isRead: false,
+          createdAt: serverTimestamp(),
+        });
+      }
+    }
+
+    await setDoc(doc(collection(db, 'inAppNotifications')), {
+      recipientUid: sub.submittedByUid,
+      type: 'design_approved',
+      title: `Design Approved: ${sub.workOrderNumber}`,
+      body: `Design v${sub.versionNumber} for ${sub.workOrderNumber} was approved by ${actorName}.${nextStep ? ` Proceeding to ${nextStep.stepName}.` : ''}`,
+      targetPath: `/work-orders/${sub.workOrderId}`,
+      relatedId: sub.id,
+      isRead: false,
+      createdAt: serverTimestamp(),
+    });
+
+    await setDoc(doc(collection(db, 'workWorkflowHistory')), {
+      workflowInstanceId: inst.id,
+      recordType: 'workOrder',
+      recordId: sub.workOrderId,
+      categoryId: inst.categoryId,
+      fromStepName: reviewStep?.stepName ?? 'Design Review',
+      toStepName: nextStep?.stepName ?? 'Design Approved',
+      toStatusName: nextStep?.associatedStatusName ?? 'Approved',
+      action: `DESIGN_APPROVED_V${sub.versionNumber}`,
+      actorUid: actor.uid,
+      actorName,
+      remarks: input.remarks ?? '',
+      timestamp: serverTimestamp(),
+    });
+
+    await recordAuditLog({
+      actorUid: actor.uid,
+      actorName,
+      action: 'DESIGN_APPROVED',
+      module: 'Work Orders',
+      feature: 'Design Review',
+      targetRecordId: sub.workOrderId,
+      targetDisplayName: sub.workOrderNumber,
+      description: `Approved Design v${sub.versionNumber} for ${sub.workOrderNumber}`,
+    });
+
+    await appendWorkOrderActionLog(
+      sub.workOrderId,
+      `Design Approved (v${sub.versionNumber})`,
+      actor.uid,
+      actorName,
+      `Approved Design v${sub.versionNumber}${nextStep ? `; moved to "${nextStep.stepName}" (${nextStep.associatedStatusName})` : ''}${input.remarks ? ` — ${input.remarks}` : ''}`,
+    );
+    return;
+  }
+
+  if (input.decision === 'Request Revision') {
+    await updateDoc(subRef, {
+      status: 'Revision Requested',
+      reviewedByUid: actor.uid,
+      reviewedByName: actorName,
+      reviewedAt: nowIso,
+      reviewRemarks: input.remarks ?? '',
+      updatedAt: serverTimestamp(),
+    });
+
+    const designStep = orderedSteps.find((s) => s.isDesignStage) ?? orderedSteps[0];
+    const revStepProgress = (inst.stepProgress ?? []).map((sp) => {
+      if (designStep && sp.stepId === designStep.id) {
+        return { ...sp, state: 'Current' as const, responsiblePersonnelUids: [sub.submittedByUid] };
+      }
+      if (reviewStep && sp.stepId === reviewStep.id) {
+        return { ...sp, state: 'Pending' as const };
+      }
+      return sp;
+    });
+    await updateDoc(instRef, {
+      designApproved: false,
+      stepProgress: revStepProgress,
+      assignedPersonnelUids: [sub.submittedByUid],
+      ...(designStep?.responsibleTeamId ? { assignedTeamId: designStep.responsibleTeamId } : {}),
+      ...(designStep
+        ? {
+            currentStepId: designStep.id,
+            currentStepName: designStep.stepName,
+            currentStatusId: designStep.associatedStatusId,
+            currentStatusName: designStep.associatedStatusName,
+            currentStatusCode: designStep.associatedStatusCode,
+          }
+        : {}),
+      state: 'Active',
+      updatedAt: serverTimestamp(),
+    });
+    if (designStep) {
+      const revPct = computeWorkflowProgressPercent(revStepProgress, designStep.id, 'Active');
+      await updateDoc(doc(db, 'workOrders', sub.workOrderId), {
+        categoryStatusId: designStep.associatedStatusId,
+        categoryStatusCode: designStep.associatedStatusCode,
+        status: designStep.associatedStatusName,
+        progressPercent: revPct,
+        updatedAt: serverTimestamp(),
+      });
+      await syncPublicTrackingWorkflowProgress(sub.workOrderId, revPct, designStep.associatedStatusName);
+    }
+
+    // Return task to the designer
+    const revTaskRef = doc(collection(db, 'workflowTasks'));
+    await setDoc(revTaskRef, {
+      id: revTaskRef.id,
+      workRequestId: sub.workRequestId ?? '',
+      workOrderId: sub.workOrderId,
+      recordNumber: sub.workOrderNumber,
+      workflowInstanceId: inst.id,
+      workflowStageId: designStep?.id ?? inst.currentStepId,
+      workflowStageName: designStep?.stepName ?? 'Design Revision',
+      assignedUserId: sub.submittedByUid,
+      assignedUserName: sub.submittedByName,
+      assignedRole: 'Designer',
+      assignmentType: 'PREVIOUS_STAGE_ACTOR',
+      status: 'Revision Requested',
+      assignedDate: nowIso,
+      remarks: input.remarks ?? '',
+      previousAssigneeUid: actor.uid,
+      reassignmentHistory: [
+        {
+          previousPersonnelUids: [actor.uid],
+          newPersonnelUids: [sub.submittedByUid],
+          assignedByUid: actor.uid,
+          assignedByName: actorName,
+          assignmentType: 'Automatic',
+          remarks: input.remarks ?? '',
+          timestamp: nowIso,
+        },
+      ],
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    await setDoc(doc(collection(db, 'inAppNotifications')), {
+      recipientUid: sub.submittedByUid,
+      type: 'design_revision',
+      title: `Design Revision Requested: ${sub.workOrderNumber}`,
+      body: `${actorName} requested a revision on Design v${sub.versionNumber}: ${input.remarks}`,
+      targetPath: `/work-orders/${sub.workOrderId}`,
+      relatedId: sub.id,
+      isRead: false,
+      createdAt: serverTimestamp(),
+    });
+
+    await setDoc(doc(collection(db, 'workWorkflowHistory')), {
+      workflowInstanceId: inst.id,
+      recordType: 'workOrder',
+      recordId: sub.workOrderId,
+      categoryId: inst.categoryId,
+      fromStepName: reviewStep?.stepName ?? 'Design Review',
+      toStepName: designStep?.stepName ?? 'Design Revision',
+      toStatusName: 'Revision Requested',
+      action: `DESIGN_REVISION_V${sub.versionNumber}`,
+      actorUid: actor.uid,
+      actorName,
+      remarks: input.remarks ?? '',
+      timestamp: serverTimestamp(),
+    });
+
+    await recordAuditLog({
+      actorUid: actor.uid,
+      actorName,
+      action: 'DESIGN_REVISION_REQUESTED',
+      module: 'Work Orders',
+      feature: 'Design Review',
+      targetRecordId: sub.workOrderId,
+      targetDisplayName: sub.workOrderNumber,
+      description: `Requested revision on Design v${sub.versionNumber} for ${sub.workOrderNumber}`,
+    });
+
+    await appendWorkOrderActionLog(
+      sub.workOrderId,
+      `Revision Requested (v${sub.versionNumber})`,
+      actor.uid,
+      actorName,
+      `Returned Design v${sub.versionNumber} to ${sub.submittedByName}${input.remarks ? ` — ${input.remarks}` : ''}`,
+    );
+    return;
+  }
+
+  // Reject Design
+  await updateDoc(subRef, {
+    status: 'Rejected',
+    reviewedByUid: actor.uid,
+    reviewedByName: actorName,
+    reviewedAt: nowIso,
+    rejectionReason: input.rejectionReason ?? '',
+    updatedAt: serverTimestamp(),
+  });
+
+  const nextInstanceState = reviewStep?.rejectionBehavior === 'CANCEL_WO' ? 'Cancelled' : 'Rejected';
+  await updateDoc(instRef, {
+    designApproved: false,
+    state: nextInstanceState,
+    updatedAt: serverTimestamp(),
+  });
+
+  if (reviewStep?.rejectionBehavior === 'CANCEL_WO') {
+    await updateDoc(doc(db, 'workOrders', sub.workOrderId), {
+      status: 'Cancelled',
+      updatedAt: serverTimestamp(),
+    });
+  }
+
+  await setDoc(doc(collection(db, 'inAppNotifications')), {
+    recipientUid: sub.submittedByUid,
+    type: 'design_rejected',
+    title: `Design Rejected: ${sub.workOrderNumber}`,
+    body: `${actorName} rejected Design v${sub.versionNumber}: ${input.rejectionReason}`,
+    targetPath: `/work-orders/${sub.workOrderId}`,
+    relatedId: sub.id,
+    isRead: false,
+    createdAt: serverTimestamp(),
+  });
+
+  await setDoc(doc(collection(db, 'workWorkflowHistory')), {
+    workflowInstanceId: inst.id,
+    recordType: 'workOrder',
+    recordId: sub.workOrderId,
+    categoryId: inst.categoryId,
+    fromStepName: reviewStep?.stepName ?? 'Design Review',
+    toStepName: 'Design Rejected',
+    toStatusName: nextInstanceState,
+    action: `DESIGN_REJECTED_V${sub.versionNumber}`,
+    actorUid: actor.uid,
+    actorName,
+    remarks: input.rejectionReason ?? '',
+    timestamp: serverTimestamp(),
+  });
+
+  await recordAuditLog({
+    actorUid: actor.uid,
+    actorName,
+    action: 'DESIGN_REJECTED',
+    module: 'Work Orders',
+    feature: 'Design Review',
+    targetRecordId: sub.workOrderId,
+    targetDisplayName: sub.workOrderNumber,
+    description: `Rejected Design v${sub.versionNumber} for ${sub.workOrderNumber}: ${input.rejectionReason}`,
+  });
 }

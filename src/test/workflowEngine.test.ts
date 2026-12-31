@@ -3,9 +3,13 @@ import {
   evaluateConditionGroup,
   evaluateLevelApprovalCompletion,
   resolveAvailableTransitions,
+  resolveDepartmentStatusAssignment,
+  resolveStageAssignment,
+  selectEligibleDepartmentUsers,
   selectMatchingApprovalRules,
   validateStatusTransitionGate,
 } from '@/services/operations/workflowEngineService';
+import { UserProfile } from '@/types/auth';
 import { CategoryApprovalLevel, CategoryApprovalRule, WorkflowStep, WorkflowTransition } from '@/types/work';
 
 describe('Category Workflow & Approval Engine', () => {
@@ -210,5 +214,159 @@ describe('Category Workflow & Approval Engine', () => {
     };
     expect(evaluateLevelApprovalCompletion(anyLevel, [], [])).toBe('Pending');
     expect(evaluateLevelApprovalCompletion(anyLevel, ['u2'], [])).toBe('Approved');
+  });
+
+  it('resolves all stage assignment types including ORIGINAL_CREATOR and inactive-user fallback', () => {
+    const mkUser = (uid: string, roleId: string, departmentId: string, status: UserProfile['status'] = 'Active', reportsToUid?: string): UserProfile => ({
+      uid,
+      firstName: uid,
+      lastName: 'User',
+      username: uid,
+      email: `${uid}@vantera.test`,
+      roleId,
+      departmentId,
+      reportsToUid,
+      status,
+      createdAt: '',
+      updatedAt: '',
+      createdBy: 'system',
+    });
+
+    const users: UserProfile[] = [
+      mkUser('counter_1', 'counter_role', 'dept_sales', 'Active', 'mgr_1'),
+      mkUser('counter_inactive', 'counter_role', 'dept_sales', 'Inactive'),
+      mkUser('designer_1', 'designer_role', 'dept_design', 'Active'),
+      mkUser('mgr_1', 'manager_role', 'dept_sales', 'Active'),
+      mkUser('fallback_1', 'supervisor_role', 'dept_sales', 'Active'),
+    ];
+
+    const baseStep: WorkflowStep = {
+      id: 'st_review',
+      stepName: 'Design Review',
+      sequence: 2,
+      associatedStatusId: 's2',
+      associatedStatusName: 'For Review',
+      associatedStatusCode: 'FOR_REVIEW',
+      responsiblePersonnelUids: [],
+      requiredAction: 'Review design',
+      approvalRequired: false,
+      requiresRemarks: false,
+      requiresAttachment: false,
+      nextStepIds: [],
+    };
+
+    // D. Original Creator (Active) -> resolves to counter_1
+    const orig = resolveStageAssignment(
+      { ...baseStep, assignmentType: 'ORIGINAL_CREATOR', fallbackUserId: 'fallback_1' },
+      { originCounterUserId: 'counter_1' },
+      users,
+    );
+    expect(orig.userIds).toEqual(['counter_1']);
+
+    // D. Original Creator (Inactive) -> falls back to fallback_1
+    const origFallback = resolveStageAssignment(
+      { ...baseStep, assignmentType: 'ORIGINAL_CREATOR', fallbackUserId: 'fallback_1' },
+      { originCounterUserId: 'counter_inactive' },
+      users,
+    );
+    expect(origFallback.userIds).toEqual(['fallback_1']);
+
+    // B. Role-Based
+    expect(
+      resolveStageAssignment({ ...baseStep, assignmentType: 'ROLE_BASED', assignedRoleId: 'designer_role' }, {}, users).userIds,
+    ).toEqual(['designer_1']);
+
+    // C. Previous Stage Actor
+    expect(
+      resolveStageAssignment({ ...baseStep, assignmentType: 'PREVIOUS_STAGE_ACTOR' }, { previousStageActorUid: 'designer_1' }, users).userIds,
+    ).toEqual(['designer_1']);
+
+    // E. Department-Based
+    expect(
+      resolveStageAssignment({ ...baseStep, assignmentType: 'DEPARTMENT_BASED', assignedDepartmentId: 'dept_design' }, {}, users).userIds,
+    ).toEqual(['designer_1']);
+
+    // F. Work Order Assignee
+    expect(
+      resolveStageAssignment({ ...baseStep, assignmentType: 'WORK_ORDER_ASSIGNEE' }, { assignedPersonnelUids: ['designer_1'] }, users).userIds,
+    ).toEqual(['designer_1']);
+
+    // G. Manager / Approver
+    expect(
+      resolveStageAssignment({ ...baseStep, assignmentType: 'MANAGER_APPROVER' }, { originCounterUserId: 'counter_1' }, users).userIds,
+    ).toEqual(['mgr_1']);
+  });
+
+  it('handles department-based Random/Automatic, Default Assignee, Original Creator, and No Available Personnel (Scenarios A, B, C, E)', () => {
+    const mkUser = (uid: string, departmentId: string, teamId: string, status: UserProfile['status'] = 'Active'): UserProfile => ({
+      uid,
+      firstName: uid,
+      lastName: 'User',
+      username: uid,
+      email: `${uid}@vantera.test`,
+      roleId: 'staff',
+      departmentId,
+      teamId,
+      status,
+      createdAt: '',
+      updatedAt: '',
+      createdBy: 'system',
+    });
+
+    const users: UserProfile[] = [
+      mkUser('counter_a', 'dept_sc', 'team_sc', 'Active'),
+      mkUser('designer_1', 'dept_creative', 'team_design', 'Active'),
+      mkUser('designer_2', 'dept_creative', 'team_design', 'Active'),
+      mkUser('designer_inactive', 'dept_creative', 'team_design', 'Inactive'),
+      mkUser('qa_lead', 'dept_qa', 'team_qa', 'Active'),
+    ];
+
+    // Scenario A: Random / Automatic from Creative Team
+    expect(selectEligibleDepartmentUsers(users, { departmentId: 'dept_creative', teamId: 'team_design' }).map((u) => u.uid)).toEqual([
+      'designer_1',
+      'designer_2',
+    ]);
+    const randPick = resolveDepartmentStatusAssignment(
+      { departmentId: 'dept_creative', teamId: 'team_design', assignmentMethod: 'RANDOM_AUTOMATIC' },
+      {},
+      users,
+      () => 0.75,
+    );
+    expect(randPick.userIds).toEqual(['designer_2']);
+
+    // Scenario B: Default Assignee (QA Lead)
+    const defPick = resolveDepartmentStatusAssignment(
+      { departmentId: 'dept_qa', teamId: 'team_qa', assignmentMethod: 'DEFAULT_ASSIGNEE', defaultAssigneeUid: 'qa_lead' },
+      {},
+      users,
+    );
+    expect(defPick.userIds).toEqual(['qa_lead']);
+
+    // Scenario C: Original Request Creator
+    const origPick = resolveDepartmentStatusAssignment(
+      { assignmentMethod: 'ORIGINAL_CREATOR' },
+      { originCounterUserId: 'counter_a' },
+      users,
+    );
+    expect(origPick.userIds).toEqual(['counter_a']);
+
+    // Scenario E: No Eligible Active Personnel -> stays unassigned with reason
+    const noAvail = resolveDepartmentStatusAssignment(
+      { departmentId: 'dept_empty', teamId: 'team_empty', assignmentMethod: 'RANDOM_AUTOMATIC' },
+      {},
+      users,
+    );
+    expect(noAvail.userIds).toEqual([]);
+    expect(noAvail.unassignedReason).toMatch(/No eligible active personnel/);
+
+    // Least-Loaded Random: designer_1 has 4 active tasks, designer_2 has 1 -> picks designer_2
+    const leastLoaded = resolveDepartmentStatusAssignment(
+      { departmentId: 'dept_creative', teamId: 'team_design', assignmentMethod: 'RANDOM_AUTOMATIC' },
+      {},
+      users,
+      () => 0,
+      { designer_1: 4, designer_2: 1 },
+    );
+    expect(leastLoaded.userIds).toEqual(['designer_2']);
   });
 });
