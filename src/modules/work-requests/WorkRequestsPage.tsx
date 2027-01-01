@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Alert,
+  Autocomplete,
   Box,
   Button,
   Card,
@@ -15,13 +16,14 @@ import {
   InputAdornment,
   MenuItem,
   TextField,
+  Tooltip,
   Typography,
 } from '@mui/material';
 import { DataGrid, GridColDef, GridToolbar } from '@mui/x-data-grid';
-import { Add, CheckCircle, DeleteOutline, Engineering, Print, QrCode2, Rule, Search, Tune } from '@mui/icons-material';
+import { Add, CheckCircle, ContentCopy, DeleteOutline, Engineering, Print, QrCode2, Rule, Search, Tune } from '@mui/icons-material';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { collection, doc, getDoc, getDocs, limit, orderBy, query, where } from 'firebase/firestore';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { db } from '@/services/firebase/config';
 import {
   createWorkOrder,
@@ -44,12 +46,13 @@ import { getTerminology } from '@/utils/terminology';
 export const WorkRequestsPage: React.FC = () => {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const { profile, hasPermission } = useAuthStore();
   const { businessProfile } = useUiStore();
   const { assetSingular, assetPlural, workCategorySingular } = getTerminology(businessProfile);
   const [searchFilter, setSearchFilter] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('ALL');
-  const [statusFilter, setStatusFilter] = useState('ALL');
+  const [statusFilter, setStatusFilter] = useState('OPEN_ONLY');
   const [priorityFilter, setPriorityFilter] = useState('ALL');
   const [sourceFilter, setSourceFilter] = useState('ALL');
 
@@ -62,6 +65,7 @@ export const WorkRequestsPage: React.FC = () => {
     hasPermission('workflow_management', 'dynamic_fields', 'Manage');
 
   const [createOpen, setCreateOpen] = useState(false);
+  const [copiedFromNumber, setCopiedFromNumber] = useState<string | null>(null);
   const [selected, setSelected] = useState<WorkRequest | null>(null);
   const [receiptData, setReceiptData] = useState<ReceiptViewData | null>(null);
   const [regeneratingReceipt, setRegeneratingReceipt] = useState(false);
@@ -135,6 +139,61 @@ export const WorkRequestsPage: React.FC = () => {
       return snap.exists() ? (snap.data() as DynamicFormVersion) : null;
     },
   });
+
+  const applyTemplateFromRequest = (sourceWr: WorkRequest) => {
+    const items =
+      sourceWr.serviceItems && sourceWr.serviceItems.length > 0
+        ? sourceWr.serviceItems.map((it) => ({
+            id: crypto.randomUUID(),
+            assetId: it.assetId ?? '',
+            assetNameSnapshot: it.assetNameSnapshot ?? '',
+            categoryId: it.categoryId ?? sourceWr.categoryId ?? '',
+            title: it.title ?? '',
+            description: it.description ?? '',
+            quantity: Number(it.quantity ?? 1),
+            estimatedCost: Number(it.estimatedCost ?? it.serviceFee ?? 0),
+            dynamicData: { ...(it.dynamicData ?? {}) },
+          }))
+        : [
+            {
+              id: crypto.randomUUID(),
+              assetId: sourceWr.assetId ?? '',
+              assetNameSnapshot: sourceWr.assetNameSnapshot ?? '',
+              categoryId: sourceWr.categoryId ?? '',
+              title: sourceWr.title ?? '',
+              description: sourceWr.description ?? '',
+              quantity: 1,
+              estimatedCost: Number(sourceWr.estimatedCost ?? 0),
+              dynamicData: { ...(sourceWr.dynamicData ?? {}) },
+            },
+          ];
+
+    setForm({
+      priority: sourceWr.priority ?? 'Medium',
+      dueDate: sourceWr.dueDate ?? '',
+      location: {
+        building: sourceWr.location?.building ?? '',
+        floor: sourceWr.location?.floor ?? '',
+        room: sourceWr.location?.room ?? '',
+        ...(sourceWr.location?.notes ? { notes: sourceWr.location.notes } : {}),
+      },
+      serviceItems: items,
+    });
+    setCopiedFromNumber(sourceWr.requestNumber);
+  };
+
+  useEffect(() => {
+    const copyFromId = searchParams.get('copyFrom');
+    if (!copyFromId || !canCreate || requests.length === 0) return;
+    const target = requests.find((r) => r.id === copyFromId);
+    if (target) {
+      applyTemplateFromRequest(target);
+      setCreateOpen(true);
+      const next = new URLSearchParams(searchParams);
+      next.delete('copyFrom');
+      setSearchParams(next, { replace: true });
+    }
+  }, [searchParams, requests, canCreate, setSearchParams]);
 
   const { data: wrLogs = [] } = useQuery({
     queryKey: ['work-request-history', selected?.id],
@@ -328,6 +387,30 @@ export const WorkRequestsPage: React.FC = () => {
         <Chip size="small" label={p.value} color={p.value === 'Paid' ? 'success' : 'default'} />
       ),
     },
+    ...(canCreate
+      ? [
+          {
+            field: 'actions',
+            headerName: 'Actions',
+            width: 90,
+            sortable: false,
+            filterable: false,
+            renderCell: (p) => (
+              <Tooltip title="Create New via Service Counter">
+                <IconButton
+                  size="small"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    navigate(`/service-counter?copyFrom=${p.row.id}`);
+                  }}
+                >
+                  <ContentCopy fontSize="small" />
+                </IconButton>
+              </Tooltip>
+            ),
+          } as GridColDef<WorkRequest>,
+        ]
+      : []),
   ];
 
   return (
@@ -352,6 +435,7 @@ export const WorkRequestsPage: React.FC = () => {
               variant="contained"
               startIcon={<Add />}
               onClick={() => {
+                setCopiedFromNumber(null);
                 const defaultCat = categories.find((c) => c.isActive) ?? categories[0];
                 const defaultAsset = getAssetsForCategory(defaultCat?.id ?? '')[0];
                 setForm((f) => ({
@@ -416,6 +500,7 @@ export const WorkRequestsPage: React.FC = () => {
             onChange={(e) => setStatusFilter(e.target.value)}
             sx={{ minWidth: 150 }}
           >
+            <MenuItem value="OPEN_ONLY">Not Closed (Default)</MenuItem>
             <MenuItem value="ALL">All Statuses</MenuItem>
             {Array.from(new Set(requests.map((r) => r.status))).map((st) => (
               <MenuItem key={st} value={st}>
@@ -455,7 +540,11 @@ export const WorkRequestsPage: React.FC = () => {
         <DataGrid
           rows={requests.filter((r) => {
             if (categoryFilter !== 'ALL' && r.categoryId !== categoryFilter) return false;
-            if (statusFilter !== 'ALL' && r.status !== statusFilter) return false;
+            if (statusFilter === 'OPEN_ONLY') {
+              if (String(r.status ?? '').trim().toLowerCase().includes('closed')) return false;
+            } else if (statusFilter !== 'ALL' && r.status !== statusFilter) {
+              return false;
+            }
             if (priorityFilter !== 'ALL' && r.priority !== priorityFilter) return false;
             if (sourceFilter !== 'ALL' && r.source !== sourceFilter) return false;
             const q = searchFilter.trim().toLowerCase();
@@ -483,6 +572,32 @@ export const WorkRequestsPage: React.FC = () => {
         <DialogTitle>Submit Work Request</DialogTitle>
         <DialogContent sx={{ display: 'flex', flexDirection: 'column', gap: 2, pt: '12px !important' }}>
           {error && <Alert severity="error">{error}</Alert>}
+          <Autocomplete
+            size="small"
+            options={requests}
+            value={requests.find((r) => r.requestNumber === copiedFromNumber) ?? null}
+            getOptionLabel={(r) => `${r.requestNumber} — ${r.title} (${r.categoryName})`}
+            isOptionEqualToValue={(a, b) => a.id === b.id}
+            onChange={(_, val) => {
+              if (val) {
+                applyTemplateFromRequest(val);
+              } else {
+                setCopiedFromNumber(null);
+              }
+            }}
+            renderInput={(params) => (
+              <TextField
+                {...params}
+                label="Copy from Existing Work Request (Optional)"
+                placeholder="Search by WR number, title, or category..."
+              />
+            )}
+          />
+          {copiedFromNumber && (
+            <Alert severity="info">
+              Copied details from <strong>{copiedFromNumber}</strong>. Submitting will create a new Work Request following the latest workflow and approval policy.
+            </Alert>
+          )}
           <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr' }, gap: 2, maxWidth: 480 }}>
             <TextField
               select

@@ -62,6 +62,8 @@ import {
 import { db } from '@/services/firebase/config';
 import { useAuthStore } from '@/stores/authStore';
 import { useUiStore } from '@/stores/uiStore';
+import { LoadingOverlay } from '@/components/feedback/LoadingOverlay';
+import { purgeExpiredWorkOrderChannels } from '@/services/operations/workOrderChannelService';
 import { getTerminology } from '@/utils/terminology';
 import { playChatPing } from '@/utils/sound';
 import { BrandLogo } from '@/components/common/BrandLogo';
@@ -113,6 +115,8 @@ export const AppShell: React.FC = () => {
     toggleSidebar,
     setMobileDrawerOpen,
     setThemeModeOverride,
+    pendingRequestsCount,
+    loadingMessage,
   } = useUiStore();
   const { assetPlural } = getTerminology(businessProfile);
 
@@ -160,6 +164,7 @@ export const AppShell: React.FC = () => {
   // Subscribe to real-time in-app notifications (Communications & Approval assignments)
   useEffect(() => {
     if (!profile?.uid) return;
+    void purgeExpiredWorkOrderChannels();
     notifInitializedRef.current = false;
     const q = query(
       collection(db, 'inAppNotifications'),
@@ -684,6 +689,7 @@ export const AppShell: React.FC = () => {
           <Outlet />
         </Box>
       </Box>
+      <LoadingOverlay open={pendingRequestsCount > 0} message={loadingMessage} />
     </Box>
   );
 };

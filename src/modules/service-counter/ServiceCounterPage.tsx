@@ -22,14 +22,14 @@ import {
 import { Add, Payments, Storefront, DeleteOutline, Tune } from '@mui/icons-material';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { collection, doc, getDoc, getDocs, limit, orderBy, query, where } from 'firebase/firestore';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { db } from '@/services/firebase/config';
 import {
   createServiceCounterTransaction,
   regenerateReceiptForRecord,
   settleServiceCounterPayment,
 } from '@/services/operations/workService';
-import { Asset, PaymentMethod, PriorityLevel, ServiceCounterTransaction, WorkRequestCategory } from '@/types/work';
+import { Asset, PaymentMethod, PriorityLevel, ServiceCounterTransaction, WorkRequest, WorkRequestCategory } from '@/types/work';
 import { DynamicFieldDefinition, DynamicFormVersion } from '@/types/dynamicFields';
 import { DynamicFormRenderer } from '@/components/forms/DynamicFormRenderer';
 import { MaskedPhoneField } from '@/components/forms/MaskedPhoneField';
@@ -45,6 +45,7 @@ import { getTerminology } from '@/utils/terminology';
 export const ServiceCounterPage: React.FC = () => {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const { profile, hasPermission } = useAuthStore();
   const { businessProfile } = useUiStore();
   const { assetSingular, assetPlural, workCategorySingular } = getTerminology(businessProfile);
@@ -52,6 +53,11 @@ export const ServiceCounterPage: React.FC = () => {
     hasPermission('workflow_management', 'configure_fields', 'Manage') ||
     hasPermission('workflow_management', 'configure_fields', 'Edit') ||
     hasPermission('workflow_management', 'dynamic_fields', 'Manage');
+  const canSettlePayment =
+    hasPermission('service_counter', 'settle_payment', 'Create') ||
+    hasPermission('service_counter', 'settle_payment', 'Manage') ||
+    hasPermission('service_counter', 'counter', 'Manage') ||
+    hasPermission('service_counter', 'counter', 'Edit');
   const currency = businessProfile.currency || 'USD';
 
   const [idempotencyKey, setIdempotencyKey] = useState(() => crypto.randomUUID());
@@ -64,6 +70,7 @@ export const ServiceCounterPage: React.FC = () => {
   const [settleReceived, setSettleReceived] = useState<number>(0);
   const [settleReference, setSettleReference] = useState('');
   const [settling, setSettling] = useState(false);
+  const [copiedFromNumber, setCopiedFromNumber] = useState<string | null>(null);
 
   const createInitialForm = (defaultCat?: WorkRequestCategory) => ({
     customerType: 'Individual' as 'Individual' | 'Company',
@@ -92,6 +99,7 @@ export const ServiceCounterPage: React.FC = () => {
     serviceFee: 0,
     discount: 0,
     paymentMethod: 'Cash' as PaymentMethod,
+    paymentStatus: 'Unpaid' as 'Unpaid' | 'Partially Paid' | 'Fully Paid',
     amountReceived: 0,
     paymentReference: '',
   });
@@ -192,6 +200,83 @@ export const ServiceCounterPage: React.FC = () => {
     ...(scFormConfig?.serviceCounterFields ?? {}),
   };
 
+  useEffect(() => {
+    const copyFromId = searchParams.get('copyFrom');
+    if (!copyFromId) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const wrSnap = await getDoc(doc(db, 'workRequests', copyFromId));
+        if (!wrSnap.exists() || cancelled) return;
+        const wr = { id: wrSnap.id, ...wrSnap.data() } as WorkRequest;
+        let tx: ServiceCounterTransaction | null = null;
+        if (wr.serviceCounterTransactionId) {
+          const txSnap = await getDoc(doc(db, 'serviceCounterTransactions', wr.serviceCounterTransactionId));
+          if (txSnap.exists()) tx = { id: txSnap.id, ...txSnap.data() } as ServiceCounterTransaction;
+        }
+        if (cancelled) return;
+        const items =
+          wr.serviceItems && wr.serviceItems.length > 0
+            ? wr.serviceItems.map((it) => ({
+                id: crypto.randomUUID(),
+                assetId: it.assetId ?? '',
+                assetNameSnapshot: it.assetNameSnapshot ?? '',
+                categoryId: it.categoryId ?? wr.categoryId ?? '',
+                title: it.title ?? '',
+                description: it.description ?? '',
+                quantity: Number(it.quantity ?? 1),
+                serviceFee: Number(it.serviceFee ?? it.estimatedCost ?? 0),
+                priority: (it.priority ?? wr.priority ?? 'Medium') as PriorityLevel,
+                fileLink: it.fileLink ?? '',
+                dynamicData: { ...(it.dynamicData ?? {}) },
+              }))
+            : [
+                {
+                  id: crypto.randomUUID(),
+                  assetId: wr.assetId ?? '',
+                  assetNameSnapshot: wr.assetNameSnapshot ?? '',
+                  categoryId: wr.categoryId ?? '',
+                  title: wr.title ?? '',
+                  description: wr.description ?? '',
+                  quantity: 1,
+                  serviceFee: Number(tx?.serviceFee ?? wr.estimatedCost ?? 0),
+                  priority: (wr.priority ?? 'Medium') as PriorityLevel,
+                  fileLink: '',
+                  dynamicData: { ...(wr.dynamicData ?? {}) },
+                },
+              ];
+
+        setForm({
+          customerType: tx?.customerType ?? 'Individual',
+          customerName: tx?.customerName ?? wr.requesterName ?? '',
+          companyName: tx?.companyName ?? '',
+          contactNumber: tx?.contactNumber ?? '',
+          emailAddress: tx?.emailAddress ?? wr.requesterEmail ?? '',
+          customerReferenceNumber: tx?.customerReferenceNumber ?? '',
+          pickupDate: tx?.pickupDate ?? wr.dueDate ?? '',
+          requestTitle: wr.title ?? '',
+          serviceItems: items,
+          serviceFee: Number(tx?.serviceFee ?? 0),
+          discount: Number(tx?.discount ?? 0),
+          paymentMethod: 'Cash',
+          paymentStatus: 'Unpaid',
+          amountReceived: 0,
+          paymentReference: '',
+        });
+        setCopiedFromNumber(wr.requestNumber);
+        setIdempotencyKey(crypto.randomUUID());
+        const next = new URLSearchParams(searchParams);
+        next.delete('copyFrom');
+        setSearchParams(next, { replace: true });
+      } catch (err) {
+        console.error('Failed to copy Work Request into Service Counter:', err);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [searchParams, setSearchParams]);
+
   const { data: activeGateways = [] } = useQuery({
     queryKey: ['active-payment-gateways'],
     queryFn: async () => {
@@ -263,9 +348,13 @@ export const ServiceCounterPage: React.FC = () => {
   };
 
   const openSettleDialog = (tx: ServiceCounterTransaction) => {
+    const previouslyPaid = Number(
+      tx.amountPaid ?? (tx.paymentStatus === 'Partially Paid' ? Number(tx.amountReceived ?? 0) : 0),
+    );
+    const remaining = Math.max(0, Number((tx.totalAmount - previouslyPaid).toFixed(2)));
     setSettleTarget(tx);
     setSettleMethod('Cash');
-    setSettleReceived(tx.totalAmount);
+    setSettleReceived(remaining);
     setSettleReference('');
     setError(null);
   };
@@ -275,31 +364,35 @@ export const ServiceCounterPage: React.FC = () => {
     setError(null);
     setSettling(true);
     try {
-      const settled = await settleServiceCounterPayment(
-        {
-          transactionId: settleTarget.id,
-          paymentMethod: settleMethod,
-          amountReceived: settleReceived,
-          paymentReference: settleReference,
-        },
-        profile,
-      );
-      await queryClient.invalidateQueries({ queryKey: ['service-counter-tx'] });
-      await queryClient.invalidateQueries({ queryKey: ['work-requests'] });
+      await useUiStore.getState().withLoading(async () => {
+        const settled = await settleServiceCounterPayment(
+          {
+            transactionId: settleTarget.id,
+            paymentMethod: settleMethod,
+            amountReceived: settleReceived,
+            paymentReference: settleReference,
+          },
+          profile,
+        );
+        await queryClient.invalidateQueries({ queryKey: ['service-counter-tx'] });
+        await queryClient.invalidateQueries({ queryKey: ['work-requests'] });
 
-      // Generate updated Half-A4 Paid receipt
-      const receipt = await regenerateReceiptForRecord(
-        { type: 'workRequest', recordId: settled.workRequestId },
-        profile,
-      );
-      setReceiptData({
-        ...receipt,
-        referenceNumber: settled.transactionNumber,
-        paymentMethod: settled.paymentMethod,
-        paymentStatus: 'Paid',
-        changeAmount: settled.changeAmount,
-      });
-      setSettleTarget(null);
+        // Generate updated Half-A4 receipt
+        const receipt = await regenerateReceiptForRecord(
+          { type: 'workRequest', recordId: settled.workRequestId },
+          profile,
+        );
+        setReceiptData({
+          ...receipt,
+          referenceNumber: settled.transactionNumber,
+          paymentMethod: settled.paymentMethod,
+          paymentStatus: settled.paymentStatus,
+          amountPaid: settled.amountPaid,
+          balanceDue: settled.balanceDue,
+          changeAmount: settled.changeAmount,
+        });
+        setSettleTarget(null);
+      }, 'Settling payment and generating receipt...');
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Failed to settle payment.');
     } finally {
@@ -333,28 +426,33 @@ export const ServiceCounterPage: React.FC = () => {
         };
       });
       const firstItem = normalizedItems[0];
-      const res = await createServiceCounterTransaction(
-        {
-          customerType: form.customerType,
-          customerName: form.customerName.trim() || form.companyName.trim() || 'Walk-in Customer',
-          companyName: form.companyName,
-          contactNumber: form.contactNumber,
-          emailAddress: form.emailAddress,
-          pickupDate: form.pickupDate || undefined,
-          categoryId: firstItem.categoryId,
-          priority: firstItem.priority,
-          title: form.requestTitle.trim() || firstItem.title,
-          description: firstItem.description,
-          dynamicData: firstItem.dynamicData,
-          serviceItems: normalizedItems,
-          serviceFee: effectiveServiceFee,
-          discount: form.discount,
-          paymentMethod: form.paymentMethod,
-          amountReceived: form.amountReceived,
-          paymentReference: form.paymentReference,
-          idempotencyKey,
-        },
-        profile,
+      const res = await useUiStore.getState().withLoading(
+        () =>
+          createServiceCounterTransaction(
+            {
+              customerType: form.customerType,
+              customerName: form.customerName.trim() || form.companyName.trim() || 'Walk-in Customer',
+              companyName: form.companyName,
+              contactNumber: form.contactNumber,
+              emailAddress: form.emailAddress,
+              pickupDate: form.pickupDate || undefined,
+              categoryId: firstItem.categoryId,
+              priority: firstItem.priority,
+              title: form.requestTitle.trim() || firstItem.title,
+              description: firstItem.description,
+              dynamicData: firstItem.dynamicData,
+              serviceItems: normalizedItems,
+              serviceFee: effectiveServiceFee,
+              discount: form.discount,
+              paymentMethod: form.paymentMethod,
+              paymentStatus: form.paymentStatus,
+              amountReceived: form.amountReceived,
+              paymentReference: form.paymentReference,
+              idempotencyKey,
+            },
+            profile,
+          ),
+        'Processing Service Counter transaction...',
       );
 
       const trackingUrl = `${window.location.origin}/track/${res.publicTrackingToken}`;
@@ -363,6 +461,8 @@ export const ServiceCounterPage: React.FC = () => {
         workRequestNumber: res.workRequestNumber,
         customerName: form.customerName,
         totalAmount: res.totalAmount,
+        amountPaid: res.amountPaid,
+        balanceDue: res.balanceDue,
         changeAmount: res.changeAmount,
         paymentMethod: form.paymentMethod,
         paymentStatus: res.paymentStatus,
@@ -414,6 +514,11 @@ export const ServiceCounterPage: React.FC = () => {
         <Grid size={{ xs: 12, lg: 7 }}>
           <Card component="form" onSubmit={handleSubmit}>
             <CardContent sx={{ p: 2.5, display: 'flex', flexDirection: 'column', gap: 2 }}>
+              {copiedFromNumber && (
+                <Alert severity="info" onClose={() => setCopiedFromNumber(null)}>
+                  Copied details from <strong>{copiedFromNumber}</strong>. Submitting will create a new Service Counter transaction and Work Request following the latest workflow and approval policy.
+                </Alert>
+              )}
               <Typography variant="subtitle1" fontWeight={700}>
                 1. Walk-In Customer Information
               </Typography>
@@ -733,6 +838,27 @@ export const ServiceCounterPage: React.FC = () => {
                   <TextField
                     select
                     size="small"
+                    label="Payment Status"
+                    value={form.paymentStatus}
+                    onChange={(e) => {
+                      const nextStatus = e.target.value as 'Unpaid' | 'Partially Paid' | 'Fully Paid';
+                      let nextReceived = form.amountReceived;
+                      if (nextStatus === 'Unpaid') nextReceived = 0;
+                      else if (nextStatus === 'Fully Paid') nextReceived = totalAmount;
+                      else if (nextStatus === 'Partially Paid' && (nextReceived <= 0 || nextReceived >= totalAmount)) {
+                        nextReceived = totalAmount > 0 ? Number((totalAmount / 2).toFixed(2)) : 0;
+                      }
+                      setForm({ ...form, paymentStatus: nextStatus, amountReceived: nextReceived });
+                    }}
+                  >
+                    <MenuItem value="Unpaid">Unpaid</MenuItem>
+                    <MenuItem value="Partially Paid">Partially Paid</MenuItem>
+                    <MenuItem value="Fully Paid">Fully Paid</MenuItem>
+                  </TextField>
+
+                  <TextField
+                    select
+                    size="small"
                     label="Payment Method"
                     value={form.paymentMethod}
                     onChange={(e) => setForm({ ...form, paymentMethod: e.target.value as PaymentMethod })}
@@ -748,9 +874,13 @@ export const ServiceCounterPage: React.FC = () => {
                   {form.paymentMethod === 'Cash' ? (
                     <MoneyField
                       size="small"
-                      label="Cash Received"
+                      label={form.paymentStatus === 'Partially Paid' ? 'Partial Cash Received' : 'Cash Received'}
                       value={form.amountReceived}
-                      onChange={(val) => setForm({ ...form, amountReceived: val })}
+                      onChange={(val) => {
+                        const nextStatus: 'Unpaid' | 'Partially Paid' | 'Fully Paid' =
+                          val <= 0 ? 'Unpaid' : val >= totalAmount ? 'Fully Paid' : 'Partially Paid';
+                        setForm({ ...form, amountReceived: val, paymentStatus: nextStatus });
+                      }}
                     />
                   ) : (
                     <TextField
@@ -759,6 +889,11 @@ export const ServiceCounterPage: React.FC = () => {
                       value={form.paymentReference}
                       onChange={(e) => setForm({ ...form, paymentReference: e.target.value })}
                     />
+                  )}
+                  {form.paymentStatus === 'Partially Paid' && totalAmount > 0 && (
+                    <Typography variant="caption" color="warning.main" fontWeight={700} sx={{ gridColumn: '1 / -1' }}>
+                      Remaining Balance Due: {formatMoney(Math.max(0, totalAmount - form.amountReceived), currency)}
+                    </Typography>
                   )}
                 </Box>
               )}
@@ -787,14 +922,22 @@ export const ServiceCounterPage: React.FC = () => {
               <Tabs value={txFilter} onChange={(_, v) => setTxFilter(v)} sx={{ borderBottom: 1, borderColor: 'divider', mt: 1 }}>
                 <Tab label="All" value="all" />
                 <Tab
-                  label={`Unpaid / Pending (${recentTransactions.filter((t) => t.paymentStatus !== 'Paid').length})`}
+                  label={`Unpaid / Partial (${recentTransactions.filter((t) => t.paymentStatus !== 'Paid' && t.paymentStatus !== 'Fully Paid').length})`}
                   value="unpaid"
                 />
               </Tabs>
               <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1.5, mt: 2 }}>
                 {recentTransactions
-                  .filter((tx) => (txFilter === 'unpaid' ? tx.paymentStatus !== 'Paid' : true))
-                  .map((tx) => (
+                  .filter((tx) =>
+                    txFilter === 'unpaid' ? tx.paymentStatus !== 'Paid' && tx.paymentStatus !== 'Fully Paid' : true,
+                  )
+                  .map((tx) => {
+                    const isSettled = tx.paymentStatus === 'Paid' || tx.paymentStatus === 'Fully Paid';
+                    const paidSoFar = Number(
+                      tx.amountPaid ?? (tx.paymentStatus === 'Partially Paid' ? Number(tx.amountReceived ?? 0) : 0),
+                    );
+                    const balDue = Math.max(0, Number((tx.totalAmount - paidSoFar).toFixed(2)));
+                    return (
                     <Box
                       key={tx.id}
                       onClick={() => {
@@ -824,15 +967,22 @@ export const ServiceCounterPage: React.FC = () => {
                         </Typography>
                         <Typography variant="caption" color="text.secondary" noWrap display="block">
                           {tx.customerName} • {formatMoney(tx.totalAmount, currency)} ({tx.paymentMethod})
+                          {tx.paymentStatus === 'Partially Paid' ? ` • Bal: ${formatMoney(balDue, currency)}` : ''}
                         </Typography>
                       </Box>
                       <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexShrink: 0 }}>
                         <Chip
                           size="small"
                           label={tx.paymentStatus}
-                          color={tx.paymentStatus === 'Paid' ? 'success' : 'warning'}
+                          color={
+                            isSettled
+                              ? 'success'
+                              : tx.paymentStatus === 'Unpaid'
+                                ? 'error'
+                                : 'warning'
+                          }
                         />
-                        {tx.paymentStatus !== 'Paid' && tx.status === 'Active' && (
+                        {canSettlePayment && !isSettled && tx.status === 'Active' && (
                           <Button
                             size="small"
                             variant="contained"
@@ -848,8 +998,11 @@ export const ServiceCounterPage: React.FC = () => {
                         )}
                       </Box>
                     </Box>
-                  ))}
-                {recentTransactions.filter((tx) => (txFilter === 'unpaid' ? tx.paymentStatus !== 'Paid' : true)).length === 0 && (
+                    );
+                  })}
+                {recentTransactions.filter((tx) =>
+                  txFilter === 'unpaid' ? tx.paymentStatus !== 'Paid' && tx.paymentStatus !== 'Fully Paid' : true,
+                ).length === 0 && (
                   <Typography variant="body2" color="text.secondary">
                     {txFilter === 'unpaid'
                       ? 'No unpaid or pending counter transactions.'
@@ -863,8 +1016,14 @@ export const ServiceCounterPage: React.FC = () => {
       </Grid>
 
       <Dialog open={Boolean(settleTarget)} onClose={() => setSettleTarget(null)} maxWidth="xs" fullWidth>
-        <DialogTitle>Settle Unpaid Transaction</DialogTitle>
-        {settleTarget && (
+        <DialogTitle>Settle Payment</DialogTitle>
+        {settleTarget && (() => {
+          const prevPaid = Number(
+            settleTarget.amountPaid ??
+              (settleTarget.paymentStatus === 'Partially Paid' ? Number(settleTarget.amountReceived ?? 0) : 0),
+          );
+          const remainingDue = Math.max(0, Number((settleTarget.totalAmount - prevPaid).toFixed(2)));
+          return (
           <DialogContent sx={{ display: 'flex', flexDirection: 'column', gap: 2, pt: '12px !important' }}>
             <Box sx={{ p: 1.5, borderRadius: 1.5, bgcolor: 'action.hover' }}>
               <Typography variant="subtitle2" fontWeight={700}>
@@ -873,8 +1032,13 @@ export const ServiceCounterPage: React.FC = () => {
               <Typography variant="body2" color="text.secondary">
                 Customer: {settleTarget.customerName}
               </Typography>
+              {prevPaid > 0 && (
+                <Typography variant="caption" color="text.secondary" display="block">
+                  Total: {formatMoney(settleTarget.totalAmount, currency)} • Previously Paid: {formatMoney(prevPaid, currency)}
+                </Typography>
+              )}
               <Typography variant="h6" fontWeight={800} color="primary" sx={{ mt: 0.5 }}>
-                Amount Due: {formatMoney(settleTarget.totalAmount, currency)}
+                Remaining Due: {formatMoney(remainingDue, currency)}
               </Typography>
             </Box>
 
@@ -893,13 +1057,18 @@ export const ServiceCounterPage: React.FC = () => {
             {settleMethod === 'Cash' ? (
               <>
                 <MoneyField
-                  label="Cash Received"
+                  label="Payment Amount"
                   value={settleReceived}
                   onChange={(val) => setSettleReceived(val)}
                 />
-                {settleReceived >= settleTarget.totalAmount && (
+                {settleReceived > 0 && settleReceived < remainingDue && (
+                  <Typography variant="body2" color="warning.main" fontWeight={600}>
+                    Status after payment: Partially Paid (Remaining: {formatMoney(remainingDue - settleReceived, currency)})
+                  </Typography>
+                )}
+                {settleReceived >= remainingDue && (
                   <Typography variant="body2" color="success.main" fontWeight={600}>
-                    Change Returned: {formatMoney(settleReceived - settleTarget.totalAmount, currency)}
+                    Status after payment: Fully Paid • Change Returned: {formatMoney(settleReceived - remainingDue, currency)}
                   </Typography>
                 )}
               </>
@@ -911,7 +1080,8 @@ export const ServiceCounterPage: React.FC = () => {
               />
             )}
           </DialogContent>
-        )}
+          );
+        })()}
         <DialogActions>
           <Button onClick={() => setSettleTarget(null)} disabled={settling}>
             Cancel

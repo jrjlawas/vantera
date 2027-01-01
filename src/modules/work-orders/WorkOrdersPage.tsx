@@ -45,7 +45,7 @@ export const WorkOrdersPage: React.FC = () => {
   const { assetSingular, assetPlural, workCategorySingular } = getTerminology(businessProfile);
   const [searchFilter, setSearchFilter] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('ALL');
-  const [statusFilter, setStatusFilter] = useState('ALL');
+  const [statusFilter, setStatusFilter] = useState('OPEN_ONLY');
   const [priorityFilter, setPriorityFilter] = useState('ALL');
   const [sourceFilter, setSourceFilter] = useState('ALL');
 
@@ -109,7 +109,11 @@ export const WorkOrdersPage: React.FC = () => {
     const q = searchFilter.trim().toLowerCase();
     return orders.filter((o) => {
       if (categoryFilter !== 'ALL' && o.categoryId !== categoryFilter) return false;
-      if (statusFilter !== 'ALL' && o.status !== statusFilter) return false;
+      if (statusFilter === 'OPEN_ONLY') {
+        if (String(o.status ?? '').trim().toLowerCase().includes('closed')) return false;
+      } else if (statusFilter !== 'ALL' && o.status !== statusFilter) {
+        return false;
+      }
       if (priorityFilter !== 'ALL' && o.priority !== priorityFilter) return false;
       if (sourceFilter !== 'ALL' && o.source !== sourceFilter) return false;
       if (!q) return true;
@@ -301,6 +305,7 @@ export const WorkOrdersPage: React.FC = () => {
             onChange={(e) => setStatusFilter(e.target.value)}
             sx={{ minWidth: 150 }}
           >
+            <MenuItem value="OPEN_ONLY">Not Closed (Default)</MenuItem>
             <MenuItem value="ALL">All Statuses</MenuItem>
             {Array.from(new Set(orders.map((o) => o.status))).map((st) => (
               <MenuItem key={st} value={st}>

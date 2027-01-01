@@ -18,6 +18,8 @@ export const PERMISSION_CATALOG: ModulePermissionDefinition[] = [
       { feature: 'overview', label: 'Dashboard Overview', actions: ['View', 'Export'] },
       { feature: 'analytics', label: 'Operational Analytics', actions: ['View', 'Export'] },
       { feature: 'customize_widgets', label: 'Customize Widgets', actions: ['Manage'] },
+      { feature: 'pending_approvals', label: 'Pending Approvals Widget', actions: ['View'] },
+      { feature: 'my_workflow_tasks', label: 'My Workflow Tasks & Design Reviews', actions: ['View'] },
     ],
   },
   {
@@ -69,7 +71,7 @@ export const PERMISSION_CATALOG: ModulePermissionDefinition[] = [
         label: 'Work Requests',
         actions: ['View', 'Create', 'Edit', 'Delete', 'Approve', 'Reject', 'Assign', 'Export', 'Print'],
       },
-      { feature: 'categories', label: 'Categories & Types', actions: ['View', 'Create', 'Edit', 'Manage'] },
+      { feature: 'categories', label: 'Categories & Policies (Export/Import)', actions: ['View', 'Create', 'Edit', 'Export', 'Manage'] },
     ],
   },
   {
@@ -125,6 +127,11 @@ export const PERMISSION_CATALOG: ModulePermissionDefinition[] = [
         label: 'Counter Operations',
         actions: ['View', 'Create', 'Edit', 'Delete', 'Print', 'Manage'],
       },
+      {
+        feature: 'settle_payment',
+        label: 'Settle / Partial & Full Payments',
+        actions: ['Create', 'Manage'],
+      },
     ],
   },
   {
@@ -159,6 +166,7 @@ export const PERMISSION_CATALOG: ModulePermissionDefinition[] = [
       { feature: 'appearance', label: 'Appearance & Themes', actions: ['View', 'Edit', 'Manage'] },
       { feature: 'notifications', label: 'Notification Settings', actions: ['View', 'Edit', 'Manage'] },
       { feature: 'monitoring', label: 'System Monitoring', actions: ['View', 'Manage'] },
+      { feature: 'authentication', label: 'Authentication & Security', actions: ['View', 'Manage'] },
       { feature: 'operational_reset', label: 'Operational Data Reset (Super Admin Default)', actions: ['Manage'] },
     ],
   },

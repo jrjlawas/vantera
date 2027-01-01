@@ -34,7 +34,6 @@ import { db } from '@/services/firebase/config';
 import {
   getCategoryStatuses,
   publishWorkflowVersion,
-  saveCategoryStatus,
   saveWorkflowDraft,
 } from '@/services/operations/workflowEngineService';
 import { useAuthStore } from '@/stores/authStore';
@@ -43,7 +42,6 @@ import {
   ApprovalStage,
   EscalationActionType,
   StageAssignmentType,
-  StatusClassification,
   WorkCategoryWorkflowVersion,
   WorkflowConditionField,
   WorkflowConditionOperator,
@@ -586,141 +584,26 @@ export const WorkflowDesignerPage: React.FC = () => {
                     value={selectedStep.stepName}
                     onChange={(e) => updateStep(selectedStep.id, { stepName: e.target.value })}
                   />
-                  <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.75 }}>
-                    <Autocomplete
-                      freeSolo
-                      size="small"
-                      options={statuses}
-                      value={
-                        statuses.find((x) => x.id === selectedStep.associatedStatusId) ??
-                        selectedStep.associatedStatusName ??
-                        ''
-                      }
-                      inputValue={selectedStep.associatedStatusName ?? ''}
-                      getOptionLabel={(opt) =>
-                        typeof opt === 'string' ? opt : `${opt.statusName} (${opt.classification})`
-                      }
-                      isOptionEqualToValue={(opt, val) =>
-                        typeof val === 'string' ? opt.statusName === val : opt.id === val.id
-                      }
-                      onChange={(_, val) => {
-                        if (val && typeof val !== 'string') {
-                          updateStep(selectedStep.id, {
-                            associatedStatusId: val.id,
-                            associatedStatusName: val.statusName,
-                            associatedStatusCode: val.statusCode,
-                          });
-                        } else {
-                          const rawName = typeof val === 'string' ? val : '';
-                          const code = rawName
-                            .trim()
-                            .toUpperCase()
-                            .replace(/[^A-Z0-9]+/g, '_')
-                            .replace(/^_|_$/g, '');
-                          updateStep(selectedStep.id, {
-                            associatedStatusId: code ? `custom_${code.toLowerCase()}` : '',
-                            associatedStatusName: rawName,
-                            associatedStatusCode: code,
-                          });
-                        }
-                      }}
-                      onInputChange={(_, newInputValue, reason) => {
-                        if (reason === 'input') {
-                          const matched = statuses.find(
-                            (x) => x.statusName.toLowerCase() === newInputValue.trim().toLowerCase(),
-                          );
-                          if (matched) {
-                            updateStep(selectedStep.id, {
-                              associatedStatusId: matched.id,
-                              associatedStatusName: matched.statusName,
-                              associatedStatusCode: matched.statusCode,
-                            });
-                          } else {
-                            const code = newInputValue
-                              .trim()
-                              .toUpperCase()
-                              .replace(/[^A-Z0-9]+/g, '_')
-                              .replace(/^_|_$/g, '');
-                            updateStep(selectedStep.id, {
-                              associatedStatusId: code ? `custom_${code.toLowerCase()}` : '',
-                              associatedStatusName: newInputValue,
-                              associatedStatusCode: code,
-                            });
-                          }
-                        }
-                      }}
-                      renderInput={(params) => (
-                        <TextField
-                          {...params}
-                          label="Associated Category Status"
-                          placeholder="Select or type custom status"
-                        />
-                      )}
-                    />
-                    {selectedCategoryId &&
-                      profile &&
-                      selectedStep.associatedStatusName.trim() &&
-                      !statuses.some(
-                        (x) =>
-                          x.id === selectedStep.associatedStatusId ||
-                          x.statusName.toLowerCase() === selectedStep.associatedStatusName.trim().toLowerCase(),
-                      ) && (
-                        <Button
-                          size="small"
-                          variant="text"
-                          startIcon={<Add />}
-                          sx={{ alignSelf: 'flex-start', py: 0 }}
-                          onClick={async () => {
-                            try {
-                              const statusName = selectedStep.associatedStatusName.trim();
-                              const statusCode =
-                                selectedStep.associatedStatusCode ||
-                                statusName
-                                  .toUpperCase()
-                                  .replace(/[^A-Z0-9]+/g, '_')
-                                  .replace(/^_|_$/g, '');
-                              const classification: StatusClassification = 'Custom';
-                              const savedId = await saveCategoryStatus(
-                                {
-                                  categoryId: selectedCategoryId,
-                                  statusName,
-                                  statusCode,
-                                  description: `Workflow status for ${statusName}`,
-                                  color: '#1976d2',
-                                  icon: 'label',
-                                  sequenceNumber: statuses.length + 1,
-                                  classification,
-                                  isInitial: statuses.length === 0,
-                                  isFinal: false,
-                                  isSuccessfulCompletion: false,
-                                  isCancelled: false,
-                                  requiresRemarks: selectedStep.requiresRemarks,
-                                  requiresAttachment: selectedStep.requiresAttachment,
-                                  requiresChecklist: false,
-                                  notifyAssigned: true,
-                                  notifyRequester: true,
-                                  isActive: true,
-                                },
-                                profile,
-                              );
-                              updateStep(selectedStep.id, {
-                                associatedStatusId: savedId,
-                                associatedStatusName: statusName,
-                                associatedStatusCode: statusCode,
-                              });
-                              await queryClient.invalidateQueries({
-                                queryKey: ['category-statuses', selectedCategoryId],
-                              });
-                              setSuccess(`Saved "${statusName}" to Category Statuses.`);
-                            } catch (err: unknown) {
-                              setError(err instanceof Error ? err.message : 'Failed to save category status.');
-                            }
-                          }}
-                        >
-                          Save &ldquo;{selectedStep.associatedStatusName.trim()}&rdquo; to Category Statuses
-                        </Button>
-                      )}
-                  </Box>
+                  <TextField
+                    select
+                    size="small"
+                    label="Associated Category Status"
+                    value={statuses.some((x) => x.id === selectedStep.associatedStatusId) ? selectedStep.associatedStatusId : ''}
+                    onChange={(e) => {
+                      const st = statuses.find((x) => x.id === e.target.value);
+                      updateStep(selectedStep.id, {
+                        associatedStatusId: st?.id ?? '',
+                        associatedStatusName: st?.statusName ?? '',
+                        associatedStatusCode: st?.statusCode ?? '',
+                      });
+                    }}
+                  >
+                    {statuses.map((st) => (
+                      <MenuItem key={st.id} value={st.id}>
+                        {st.statusName} ({st.classification})
+                      </MenuItem>
+                    ))}
+                  </TextField>
                   <TextField
                     select
                     size="small"
@@ -847,7 +730,7 @@ export const WorkflowDesignerPage: React.FC = () => {
                         onChange={(e) => updateStep(selectedStep.id, { isDesignStage: e.target.checked })}
                       />
                     }
-                    label="Design Preparation Stage"
+                    label="Preparation Stage"
                   />
                   <FormControlLabel
                     control={
@@ -862,7 +745,7 @@ export const WorkflowDesignerPage: React.FC = () => {
                         }
                       />
                     }
-                    label="Design Review Stage (Auto-Assigns Reviewer)"
+                    label="Review Stage (Auto-Assigns Reviewer)"
                   />
                   <FormControlLabel
                     control={
@@ -872,7 +755,7 @@ export const WorkflowDesignerPage: React.FC = () => {
                         onChange={(e) => updateStep(selectedStep.id, { requiresDesignApproval: e.target.checked })}
                       />
                     }
-                    label="Lock Next Stage Until Design Approved"
+                    label="Lock Next Stage Until Approved"
                   />
                   {selectedStep.isDesignReviewStage && (
                     <TextField

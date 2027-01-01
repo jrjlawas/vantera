@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Alert,
   Autocomplete,
   Avatar,
   Badge,
@@ -60,6 +61,8 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { db } from '@/services/firebase/config';
+import { useNavigate } from 'react-router-dom';
+import { purgeExpiredWorkOrderChannels } from '@/services/operations/workOrderChannelService';
 import { recordAuditLog } from '@/services/operations/auditService';
 import { UserProfile } from '@/types/auth';
 import { ChatMessage, Conversation, ConversationType } from '@/types/communications';
@@ -97,6 +100,7 @@ const CURATED_GIFS: { id: string; title: string; url: string }[] = [
 
 export const CommunicationsPage: React.FC = () => {
   const theme = useTheme();
+  const navigate = useNavigate();
   const isCompactScreen = useMediaQuery(theme.breakpoints.down('md'));
   const { profile } = useAuthStore();
   const [conversations, setConversations] = useState<Conversation[]>([]);
@@ -188,6 +192,7 @@ export const CommunicationsPage: React.FC = () => {
   // Subscribe to conversations where user is a participant, sorted by latest activity
   useEffect(() => {
     if (!profile?.uid) return;
+    void purgeExpiredWorkOrderChannels();
     const q = query(
       collection(db, 'conversations'),
       where('participantUids', 'array-contains', profile.uid),
@@ -531,26 +536,51 @@ export const CommunicationsPage: React.FC = () => {
 
   const renderMessageText = (text: string) => {
     if (!text) return null;
-    const parts = text.split(/(@everyone|@[A-Za-z0-9_]+(?:\s+[A-Za-z0-9_]+)?)/g);
-    return parts.map((part, idx) =>
-      part.startsWith('@') ? (
-        <Box
-          key={idx}
-          component="span"
-          sx={{
-            fontWeight: 700,
-            color: part.toLowerCase() === '@everyone' ? 'error.main' : 'primary.main',
-            bgcolor: 'action.selected',
-            px: 0.5,
-            borderRadius: 0.75,
-          }}
-        >
-          {part}
-        </Box>
-      ) : (
-        <React.Fragment key={idx}>{part}</React.Fragment>
-      ),
-    );
+    const parts = text.split(/(\/work-orders\/[A-Za-z0-9_-]+|https?:\/\/\S+|@everyone|@[A-Za-z0-9_]+(?:\s+[A-Za-z0-9_]+)?)/g);
+    return parts.map((part, idx) => {
+      if (part.startsWith('/work-orders/')) {
+        return (
+          <Box
+            key={idx}
+            component="span"
+            onClick={() => navigate(part)}
+            sx={{
+              fontWeight: 700,
+              color: 'primary.main',
+              textDecoration: 'underline',
+              cursor: 'pointer',
+            }}
+          >
+            {part}
+          </Box>
+        );
+      }
+      if (/^https?:\/\//i.test(part)) {
+        return (
+          <a key={idx} href={part} target="_blank" rel="noopener noreferrer" style={{ color: 'inherit' }}>
+            {part}
+          </a>
+        );
+      }
+      if (part.startsWith('@')) {
+        return (
+          <Box
+            key={idx}
+            component="span"
+            sx={{
+              fontWeight: 700,
+              color: part.toLowerCase() === '@everyone' ? 'error.main' : 'primary.main',
+              bgcolor: 'action.selected',
+              px: 0.5,
+              borderRadius: 0.75,
+            }}
+          >
+            {part}
+          </Box>
+        );
+      }
+      return <React.Fragment key={idx}>{part}</React.Fragment>;
+    });
   };
 
   const startDirectChatWithUser = async (targetUser: UserProfile) => {
@@ -898,14 +928,25 @@ export const CommunicationsPage: React.FC = () => {
                           : {}),
                     }}
                   >
-                    {m.messageTag && (
-                      <Box sx={{ mb: 0.5 }}>
-                        <Chip
-                          size="small"
-                          label={m.messageTag === 'important' ? 'IMPORTANT' : 'NOTICE'}
-                          color={m.messageTag === 'important' ? 'error' : 'warning'}
-                          sx={{ height: 20, fontSize: '0.68rem', fontWeight: 700 }}
-                        />
+                    {(m.messageTag || m.isAutomated) && (
+                      <Box sx={{ mb: 0.5, display: 'flex', gap: 0.5, flexWrap: 'wrap' }}>
+                        {m.messageTag && (
+                          <Chip
+                            size="small"
+                            label={m.messageTag === 'important' ? 'IMPORTANT' : 'NOTICE'}
+                            color={m.messageTag === 'important' ? 'error' : 'warning'}
+                            sx={{ height: 20, fontSize: '0.68rem', fontWeight: 700 }}
+                          />
+                        )}
+                        {(m.isAutomated || (Boolean(activeConv.workOrderId) && m.messageTag === 'notice')) && (
+                          <Chip
+                            size="small"
+                            label="AUTOMATED MESSAGE"
+                            color="info"
+                            variant="outlined"
+                            sx={{ height: 20, fontSize: '0.68rem', fontWeight: 700 }}
+                          />
+                        )}
                       </Box>
                     )}
                     {m.replyToPreview && (
@@ -924,6 +965,16 @@ export const CommunicationsPage: React.FC = () => {
                       <Typography variant="body2" sx={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
                         {renderMessageText(m.text)}
                       </Typography>
+                    )}
+                    {m.linkPath && (
+                      <Button
+                        size="small"
+                        variant="outlined"
+                        sx={{ mt: 0.75, textTransform: 'none' }}
+                        onClick={() => navigate(m.linkPath!)}
+                      >
+                        {m.linkLabel || 'Open Work Order'}
+                      </Button>
                     )}
                     {m.gifUrl && (
                       <Box
@@ -1060,33 +1111,41 @@ export const CommunicationsPage: React.FC = () => {
                 </Paper>
               )}
 
-              <Box
-                component="form"
-                onSubmit={(e) => handleSendMessage(e)}
-                sx={{ p: 1.5, borderTop: '1px solid', borderColor: 'divider', display: 'flex', gap: 0.75, alignItems: 'center' }}
-              >
-                <Tooltip title="Insert Emoji">
-                  <IconButton size="small" onClick={(e) => setEmojiAnchor(e.currentTarget)}>
-                    <EmojiEmotions fontSize="small" />
-                  </IconButton>
-                </Tooltip>
-                <Tooltip title="Send GIF">
-                  <IconButton size="small" onClick={(e) => setGifAnchor(e.currentTarget)}>
-                    <GifBox fontSize="small" />
-                  </IconButton>
-                </Tooltip>
-                <TextField
-                  size="small"
-                  fullWidth
-                  placeholder="Message... (use @ to mention, /important or /notice)"
-                  value={draftText}
-                  onChange={(e) => handleDraftChange(e.target.value)}
-                  onBlur={() => clearTypingIndicator()}
-                />
-                <Button type="submit" variant="contained" endIcon={<Send />} sx={{ flexShrink: 0 }}>
-                  Send
-                </Button>
-              </Box>
+              {activeConv.isArchived ? (
+                <Box sx={{ p: 1.5, borderTop: '1px solid', borderColor: 'divider' }}>
+                  <Alert severity="info">
+                    This Work Order channel is closed and all messages will be automatically deleted after 24 hours.
+                  </Alert>
+                </Box>
+              ) : (
+                <Box
+                  component="form"
+                  onSubmit={(e) => handleSendMessage(e)}
+                  sx={{ p: 1.5, borderTop: '1px solid', borderColor: 'divider', display: 'flex', gap: 0.75, alignItems: 'center' }}
+                >
+                  <Tooltip title="Insert Emoji">
+                    <IconButton size="small" onClick={(e) => setEmojiAnchor(e.currentTarget)}>
+                      <EmojiEmotions fontSize="small" />
+                    </IconButton>
+                  </Tooltip>
+                  <Tooltip title="Send GIF">
+                    <IconButton size="small" onClick={(e) => setGifAnchor(e.currentTarget)}>
+                      <GifBox fontSize="small" />
+                    </IconButton>
+                  </Tooltip>
+                  <TextField
+                    size="small"
+                    fullWidth
+                    placeholder="Message... (use @ to mention, /important or /notice)"
+                    value={draftText}
+                    onChange={(e) => handleDraftChange(e.target.value)}
+                    onBlur={() => clearTypingIndicator()}
+                  />
+                  <Button type="submit" variant="contained" endIcon={<Send />} sx={{ flexShrink: 0 }}>
+                    Send
+                  </Button>
+                </Box>
+              )}
             </>
           ) : (
             <Box sx={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>

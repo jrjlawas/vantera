@@ -9,12 +9,15 @@ interface UiState {
   appearance: AppearanceSettings;
   businessProfile: BusinessProfile;
   globalSearchOpen: boolean;
+  pendingRequestsCount: number;
+  loadingMessage: string;
   toggleSidebar: () => void;
   setMobileDrawerOpen: (open: boolean) => void;
   setThemeModeOverride: (mode: ThemeMode | null) => void;
   setAppearance: (appearance: AppearanceSettings) => void;
   setBusinessProfile: (profile: BusinessProfile) => void;
   setGlobalSearchOpen: (open: boolean) => void;
+  withLoading: <T>(fn: () => Promise<T>, message?: string) => Promise<T>;
 }
 
 export const useUiStore = create<UiState>((set) => ({
@@ -31,6 +34,8 @@ export const useUiStore = create<UiState>((set) => ({
     country: 'US',
   },
   globalSearchOpen: false,
+  pendingRequestsCount: 0,
+  loadingMessage: 'Processing, please wait...',
   toggleSidebar: () => set((s) => ({ sidebarCollapsed: !s.sidebarCollapsed })),
   setMobileDrawerOpen: (mobileDrawerOpen) => set({ mobileDrawerOpen }),
   setThemeModeOverride: (mode) => {
@@ -43,4 +48,17 @@ export const useUiStore = create<UiState>((set) => ({
   setAppearance: (appearance) => set({ appearance }),
   setBusinessProfile: (businessProfile) => set({ businessProfile }),
   setGlobalSearchOpen: (globalSearchOpen) => set({ globalSearchOpen }),
+  withLoading: async (fn, message = 'Processing, please wait...') => {
+    set((s) => ({
+      pendingRequestsCount: s.pendingRequestsCount + 1,
+      loadingMessage: message,
+    }));
+    try {
+      return await fn();
+    } finally {
+      set((s) => ({
+        pendingRequestsCount: Math.max(0, s.pendingRequestsCount - 1),
+      }));
+    }
+  },
 }));

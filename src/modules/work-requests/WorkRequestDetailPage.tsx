@@ -15,7 +15,7 @@ import {
   TextField,
   Typography,
 } from '@mui/material';
-import { ArrowBack, CheckCircle, Engineering, OpenInNew, Print, QrCode2, Rule } from '@mui/icons-material';
+import { ArrowBack, CheckCircle, ContentCopy, Engineering, OpenInNew, Print, QrCode2, Rule } from '@mui/icons-material';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { collection, doc, getDoc, getDocs, limit, query, where } from 'firebase/firestore';
 import { useNavigate, useParams } from 'react-router-dom';
@@ -33,6 +33,7 @@ import { LoadingOverlay } from '@/components/feedback/LoadingOverlay';
 import { UserProfile } from '@/types/auth';
 import { WorkRequest } from '@/types/work';
 import { useAuthStore } from '@/stores/authStore';
+import { useUiStore } from '@/stores/uiStore';
 
 export const WorkRequestDetailPage: React.FC = () => {
   const { id } = useParams<{ id: string }>();
@@ -41,6 +42,9 @@ export const WorkRequestDetailPage: React.FC = () => {
   const { profile, hasPermission } = useAuthStore();
 
   const canApprove = hasPermission('work_requests', 'requests', 'Approve');
+  const canCreate =
+    hasPermission('service_counter', 'counter', 'Create') ||
+    hasPermission('work_requests', 'requests', 'Create');
   const canCreateWo = hasPermission('work_orders', 'orders', 'Create');
 
   const [remarks, setRemarks] = useState('');
@@ -183,9 +187,11 @@ export const WorkRequestDetailPage: React.FC = () => {
     if (!wr || !profile || !myPendingInstance) return;
     setActionError(null);
     try {
-      await submitApprovalDecision({ instanceId: myPendingInstance.id, decision, comment: remarks }, profile);
-      setRemarks('');
-      await refreshAll();
+      await useUiStore.getState().withLoading(async () => {
+        await submitApprovalDecision({ instanceId: myPendingInstance.id, decision, comment: remarks }, profile);
+        setRemarks('');
+        await refreshAll();
+      }, `${decision === 'Approve' ? 'Approving' : 'Rejecting'} Work Request...`);
     } catch (err: unknown) {
       setActionError(err instanceof Error ? err.message : 'Approval action failed.');
     }
@@ -195,12 +201,14 @@ export const WorkRequestDetailPage: React.FC = () => {
     if (!wr || !profile) return;
     setActionError(null);
     try {
-      await transitionWorkRequestStatus(
-        { workRequestId: wr.id, newStatus, internalRemarks: remarks || undefined },
-        profile,
-      );
-      setRemarks('');
-      await refreshAll();
+      await useUiStore.getState().withLoading(async () => {
+        await transitionWorkRequestStatus(
+          { workRequestId: wr.id, newStatus, internalRemarks: remarks || undefined },
+          profile,
+        );
+        setRemarks('');
+        await refreshAll();
+      }, `Updating status to ${newStatus}...`);
     } catch (err: unknown) {
       setActionError(err instanceof Error ? err.message : 'Status update failed.');
     }
@@ -210,8 +218,10 @@ export const WorkRequestDetailPage: React.FC = () => {
     if (!wr || !profile) return;
     setActionError(null);
     try {
-      await evaluateApprovalForWorkRequest(wr.id, profile);
-      await refreshAll();
+      await useUiStore.getState().withLoading(async () => {
+        await evaluateApprovalForWorkRequest(wr.id, profile);
+        await refreshAll();
+      }, 'Evaluating approval rules...');
     } catch (err: unknown) {
       setActionError(err instanceof Error ? err.message : 'Rule evaluation failed.');
     }
@@ -221,56 +231,58 @@ export const WorkRequestDetailPage: React.FC = () => {
     if (!wr || !profile) return;
     setActionError(null);
     try {
-      const items = wr.serviceItems ?? [];
-      if (serviceItemId) {
-        const target = items.find((it) => it.id === serviceItemId);
-        if (!target) return;
-        await createWorkOrder(
-          {
-            source: 'Converted',
-            linkedWorkRequestId: wr.id,
-            serviceItemId: target.id,
-            title: target.title,
-            description: target.description,
-            categoryId: target.categoryId,
-            priority: wr.priority,
-            dynamicData: target.dynamicData ?? {},
-          },
-          profile,
-        );
-      } else if (items.length > 0) {
-        const unconverted = items.filter((it) => !it.linkedWorkOrderId);
-        for (const it of unconverted) {
+      await useUiStore.getState().withLoading(async () => {
+        const items = wr.serviceItems ?? [];
+        if (serviceItemId) {
+          const target = items.find((it) => it.id === serviceItemId);
+          if (!target) return;
           await createWorkOrder(
             {
               source: 'Converted',
               linkedWorkRequestId: wr.id,
-              serviceItemId: it.id,
-              title: it.title,
-              description: it.description,
-              categoryId: it.categoryId,
+              serviceItemId: target.id,
+              title: target.title,
+              description: target.description,
+              categoryId: target.categoryId,
               priority: wr.priority,
-              dynamicData: it.dynamicData ?? {},
+              dynamicData: target.dynamicData ?? {},
+            },
+            profile,
+          );
+        } else if (items.length > 0) {
+          const unconverted = items.filter((it) => !it.linkedWorkOrderId);
+          for (const it of unconverted) {
+            await createWorkOrder(
+              {
+                source: 'Converted',
+                linkedWorkRequestId: wr.id,
+                serviceItemId: it.id,
+                title: it.title,
+                description: it.description,
+                categoryId: it.categoryId,
+                priority: wr.priority,
+                dynamicData: it.dynamicData ?? {},
+              },
+              profile,
+            );
+          }
+        } else {
+          await createWorkOrder(
+            {
+              source: 'Converted',
+              linkedWorkRequestId: wr.id,
+              title: wr.title,
+              description: wr.description,
+              categoryId: wr.categoryId,
+              priority: wr.priority,
+              dynamicData: wr.dynamicData ?? {},
             },
             profile,
           );
         }
-      } else {
-        await createWorkOrder(
-          {
-            source: 'Converted',
-            linkedWorkRequestId: wr.id,
-            title: wr.title,
-            description: wr.description,
-            categoryId: wr.categoryId,
-            priority: wr.priority,
-            dynamicData: wr.dynamicData ?? {},
-          },
-          profile,
-        );
-      }
-      await queryClient.invalidateQueries({ queryKey: ['work-orders'] });
-      await refreshAll();
+        await queryClient.invalidateQueries({ queryKey: ['work-orders'] });
+        await refreshAll();
+      }, 'Creating Work Order...');
     } catch (err: unknown) {
       setActionError(err instanceof Error ? err.message : 'Conversion failed.');
     }
@@ -320,6 +332,15 @@ export const WorkRequestDetailPage: React.FC = () => {
         </Box>
 
         <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
+          {canCreate && (
+            <Button
+              variant="outlined"
+              startIcon={<ContentCopy />}
+              onClick={() => navigate(`/service-counter?copyFrom=${wr.id}`)}
+            >
+              Create New from This
+            </Button>
+          )}
           {wr.linkedWorkOrderId && (
             <Button
               variant="contained"
@@ -632,21 +653,23 @@ export const WorkRequestDetailPage: React.FC = () => {
                           setActionError(null);
                           setResubmitting(true);
                           try {
-                            await resubmitWorkRequest(
-                              {
-                                workRequestId: wr.id,
-                                title: resubmitTitle || undefined,
-                                description: resubmitDesc || undefined,
-                                clarificationNotes: resubmitNotes,
-                                attachmentLink: resubmitLink || undefined,
-                              },
-                              profile,
-                            );
-                            setResubmitTitle('');
-                            setResubmitDesc('');
-                            setResubmitNotes('');
-                            setResubmitLink('');
-                            await refreshAll();
+                            await useUiStore.getState().withLoading(async () => {
+                              await resubmitWorkRequest(
+                                {
+                                  workRequestId: wr.id,
+                                  title: resubmitTitle || undefined,
+                                  description: resubmitDesc || undefined,
+                                  clarificationNotes: resubmitNotes,
+                                  attachmentLink: resubmitLink || undefined,
+                                },
+                                profile,
+                              );
+                              setResubmitTitle('');
+                              setResubmitDesc('');
+                              setResubmitNotes('');
+                              setResubmitLink('');
+                              await refreshAll();
+                            }, 'Resubmitting Work Request...');
                           } catch (err: unknown) {
                             setActionError(err instanceof Error ? err.message : 'Resubmission failed.');
                           } finally {

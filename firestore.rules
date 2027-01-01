@@ -291,14 +291,27 @@ service cloud.firestore {
     // Communications (Internal only, participant-verified)
     match /conversations/{convId} {
       allow read: if isActiveUser() && (
-        request.auth.uid in resource.data.participantUids
+        resource == null
+        || request.auth.uid in resource.data.participantUids
         || resource.data.visibility == 'organization'
       );
-      allow create: if isActiveUser() && hasPerm('communications.messages.Create');
+      allow create: if isActiveUser() && (
+        hasPerm('communications.messages.Create')
+        || request.resource.data.workOrderId != null
+      );
       allow update: if isActiveUser() && (
         request.auth.uid in resource.data.adminUids
         || request.auth.uid == resource.data.ownerUid
         || request.auth.uid in resource.data.participantUids
+      );
+      allow delete: if canResetOperationalData() || (
+        isActiveUser()
+        && resource.data.workOrderId != null
+        && (
+          request.auth.uid in resource.data.participantUids
+          || hasPerm('communications.retention.Manage')
+          || hasPerm('work_orders.orders.Edit')
+        )
       );
 
       match /messages/{msgId} {
@@ -313,7 +326,11 @@ service cloud.firestore {
             || get(/databases/$(database)/documents/conversations/$(convId)).data.visibility == 'organization'
           );
         allow update: if isActiveUser() && resource.data.senderUid == request.auth.uid;
-        allow delete: if isActiveUser() && hasPerm('communications.retention.Manage');
+        allow delete: if isActiveUser() && (
+          hasPerm('communications.retention.Manage')
+          || canResetOperationalData()
+          || get(/databases/$(database)/documents/conversations/$(convId)).data.workOrderId != null
+        );
       }
     }
 

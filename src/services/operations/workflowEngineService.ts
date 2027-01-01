@@ -15,6 +15,11 @@ import {
 } from 'firebase/firestore';
 import { db } from '@/services/firebase/config';
 import { recordAuditLog } from '@/services/operations/auditService';
+import {
+  addParticipantsToWorkOrderChannel,
+  closeWorkOrderChannel,
+  postWorkOrderActivityToChannel,
+} from '@/services/operations/workOrderChannelService';
 
 async function appendWorkOrderActionLog(
   workOrderId: string | undefined,
@@ -22,6 +27,7 @@ async function appendWorkOrderActionLog(
   actorUid: string,
   actorName: string,
   notes: string,
+  taggedUsers?: { uid: string; name: string }[],
 ) {
   if (!workOrderId) return;
   await setDoc(doc(collection(db, 'workOrderHistory')), {
@@ -31,6 +37,14 @@ async function appendWorkOrderActionLog(
     actorName,
     notes,
     timestamp: serverTimestamp(),
+  });
+  await postWorkOrderActivityToChannel({
+    workOrderId,
+    action,
+    actorUid,
+    actorName,
+    details: notes,
+    taggedUsers,
   });
 }
 
@@ -913,12 +927,21 @@ export async function assignOrReassignWork(
   });
 
   if (input.recordType === 'workOrder') {
+    await addParticipantsToWorkOrderChannel(input.recordId, input.newPersonnelUids);
+    const taggedAssignees = await Promise.all(
+      input.newPersonnelUids.map(async (uid) => {
+        const uSnap = await getDoc(doc(db, 'users', uid));
+        const u = uSnap.exists() ? (uSnap.data() as UserProfile) : null;
+        return { uid, name: u ? `${u.firstName} ${u.lastName}` : uid };
+      }),
+    );
     await appendWorkOrderActionLog(
       input.recordId,
       previousUids.length > 0 ? 'Workflow Reassigned' : 'Workflow Assigned',
       actor.uid,
       actorName,
       `${previousUids.length > 0 ? 'Reassigned' : 'Assigned'} (${input.assignmentType})${input.remarks ? `: ${input.remarks}` : ''}`,
+      taggedAssignees,
     );
   }
 
@@ -1251,6 +1274,41 @@ export async function initializeWorkflowInstance(
   return { ...instancePayload, createdAt: nowIso, updatedAt: nowIso };
 }
 
+export function canActorTransitionStep(
+  instance: Pick<WorkWorkflowInstance, 'assignedPersonnelUids' | 'assignedTeamId' | 'originCounterUserId'>,
+  currentStep: WorkflowStep | undefined,
+  actor: Pick<UserProfile, 'uid' | 'roleId' | 'departmentId' | 'teamId'> | null | undefined,
+): boolean {
+  if (!actor?.uid) return false;
+  const assignedUids = instance.assignedPersonnelUids ?? [];
+  if (assignedUids.length > 0) return assignedUids.includes(actor.uid);
+  if (!currentStep) return false;
+
+  if (currentStep.assignmentType === 'ORIGINAL_CREATOR') {
+    return instance.originCounterUserId === actor.uid;
+  }
+  if (currentStep.assignmentType === 'ROLE_BASED') {
+    return Boolean(currentStep.assignedRoleId && actor.roleId === currentStep.assignedRoleId);
+  }
+  if (currentStep.assignmentType === 'DEPARTMENT_BASED') {
+    if ((currentStep.responsiblePersonnelUids?.length ?? 0) > 0) {
+      return currentStep.responsiblePersonnelUids.includes(actor.uid);
+    }
+    const targetTeamId = currentStep.responsibleTeamId || instance.assignedTeamId;
+    if (targetTeamId) {
+      return Boolean(actor.teamId && actor.teamId === targetTeamId);
+    }
+    if (currentStep.assignedDepartmentId) {
+      return Boolean(actor.departmentId && actor.departmentId === currentStep.assignedDepartmentId);
+    }
+    return assignedUids.length === 0;
+  }
+  if ((currentStep.responsiblePersonnelUids?.length ?? 0) > 0) {
+    return currentStep.responsiblePersonnelUids.includes(actor.uid);
+  }
+  return assignedUids.length === 0;
+}
+
 export async function transitionWorkflowStep(
   input: {
     workflowInstanceId: string;
@@ -1274,6 +1332,10 @@ export async function transitionWorkflowStep(
   const currentStep = ver.steps.find((s) => s.id === inst.currentStepId);
   const targetStep = ver.steps.find((s) => s.id === input.targetStepId);
   if (!targetStep) throw new Error('Target workflow step not found.');
+
+  if (!canActorTransitionStep(inst, currentStep, actor)) {
+    throw new Error('Only assigned personnel or members of the assigned department/team can transition this step.');
+  }
 
   if ((currentStep?.isDesignReviewStage || currentStep?.requiresDesignApproval) && !inst.designApproved) {
     throw new Error('Design Review approval is required before advancing to the next workflow stage.');
@@ -1405,8 +1467,14 @@ export async function transitionWorkflowStep(
   });
 
   if (inst.recordType === 'workOrder') {
+    if (nextPersonnelUids.length > 0) {
+      await addParticipantsToWorkOrderChannel(inst.recordId, nextPersonnelUids);
+    }
     const nextProgressPct = computeWorkflowProgressPercent(updatedProgress, targetStep.id, nextState);
     await syncPublicTrackingWorkflowProgress(inst.recordId, nextProgressPct, targetStep.associatedStatusName);
+    if (nextState === 'Completed' || targetStatus?.isFinal || targetStep.nextStepIds.length === 0) {
+      await closeWorkOrderChannel(inst.recordId, actor);
+    }
   }
 
   // Create workflow task for next stage assignees (idempotent check)
@@ -1474,12 +1542,17 @@ export async function transitionWorkflowStep(
   });
 
   if (inst.recordType === 'workOrder') {
+    const nextTagged = nextPersonnelUids.map((uid) => {
+      const u = usersList.find((usr) => usr.uid === uid);
+      return { uid, name: u ? `${u.firstName} ${u.lastName}` : uid };
+    });
     await appendWorkOrderActionLog(
       inst.recordId,
       `Workflow: ${targetStep.associatedStatusName}`,
       actor.uid,
       actorName,
       `Transitioned from "${inst.currentStepName}" (${inst.currentStatusName}) to "${targetStep.stepName}" (${targetStep.associatedStatusName})${input.remarks ? ` — ${input.remarks}` : ''}`,
+      nextTagged,
     );
 
     if (nextState === 'Completed' || targetStatus?.isFinal || targetStep.nextStepIds.length === 0) {
@@ -1821,12 +1894,19 @@ export async function submitDesignForReview(
     description: `Submitted Design v${nextVersion} for ${input.workOrderNumber}; assigned review to ${reviewerUids.join(', ')}`,
   });
 
+  await addParticipantsToWorkOrderChannel(input.workOrderId, reviewerUids);
+  const taggedReviewers = reviewerUids.map((rUid) => {
+    const u = usersList.find((usr) => usr.uid === rUid);
+    return { uid: rUid, name: u ? `${u.firstName} ${u.lastName}` : inst.originCounterUserName ?? rUid };
+  });
+
   await appendWorkOrderActionLog(
     input.workOrderId,
     `Design Submitted (v${nextVersion})`,
     actor.uid,
     actorName,
     `Submitted "${input.fileName?.trim() || input.fileUrl.trim()}" for review${input.remarks.trim() ? ` — ${input.remarks.trim()}` : ''}`,
+    taggedReviewers,
   );
 
   return { submissionId: subRef.id, versionNumber: nextVersion, reviewerUids };
@@ -1992,6 +2072,7 @@ export async function reviewDesignSubmission(
       });
       await syncPublicTrackingWorkflowProgress(sub.workOrderId, approvedPct, nextStep.associatedStatusName);
 
+      await addParticipantsToWorkOrderChannel(sub.workOrderId, nextPersonnelUids);
       for (const uid of nextPersonnelUids) {
         const targetUser = usersList.find((u) => u.uid === uid);
         const taskRef = doc(collection(db, 'workflowTasks'));
@@ -2065,12 +2146,18 @@ export async function reviewDesignSubmission(
       description: `Approved Design v${sub.versionNumber} for ${sub.workOrderNumber}`,
     });
 
+    const nextApprovedTagged = nextPersonnelUids.map((uid) => {
+      const u = usersList.find((usr) => usr.uid === uid);
+      return { uid, name: u ? `${u.firstName} ${u.lastName}` : uid };
+    });
+
     await appendWorkOrderActionLog(
       sub.workOrderId,
       `Design Approved (v${sub.versionNumber})`,
       actor.uid,
       actorName,
       `Approved Design v${sub.versionNumber}${nextStep ? `; moved to "${nextStep.stepName}" (${nextStep.associatedStatusName})` : ''}${input.remarks ? ` — ${input.remarks}` : ''}`,
+      nextApprovedTagged,
     );
     return;
   }
@@ -2157,6 +2244,8 @@ export async function reviewDesignSubmission(
       updatedAt: serverTimestamp(),
     });
 
+    await addParticipantsToWorkOrderChannel(sub.workOrderId, [sub.submittedByUid]);
+
     await setDoc(doc(collection(db, 'inAppNotifications')), {
       recipientUid: sub.submittedByUid,
       type: 'design_revision',
@@ -2200,6 +2289,7 @@ export async function reviewDesignSubmission(
       actor.uid,
       actorName,
       `Returned Design v${sub.versionNumber} to ${sub.submittedByName}${input.remarks ? ` — ${input.remarks}` : ''}`,
+      [{ uid: sub.submittedByUid, name: sub.submittedByName }],
     );
     return;
   }

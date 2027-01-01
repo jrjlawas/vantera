@@ -16,6 +16,10 @@ export interface Conversation {
   visibility?: 'organization' | 'private' | 'restricted';
   historyPolicy: 'full' | 'from_join';
   isArchived: boolean;
+  workOrderId?: string;
+  workOrderNumber?: string;
+  closedAt?: string;
+  purgeAfterAt?: string;
   lastMessageText?: string;
   lastMessageAt?: TimestampLike | string;
   lastMessageBy?: string;
@@ -44,6 +48,9 @@ export interface ChatMessage {
   }[];
   mentions?: string[];
   messageTag?: 'important' | 'notice';
+  isAutomated?: boolean;
+  linkPath?: string;
+  linkLabel?: string;
   gifUrl?: string;
   reactions?: Record<string, string[]>; // emoji -> uid[]
   isEdited?: boolean;

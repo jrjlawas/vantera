@@ -26,6 +26,7 @@ export type PaymentStatus =
   | 'Unpaid'
   | 'Pending'
   | 'Paid'
+  | 'Fully Paid'
   | 'Partially Paid'
   | 'Failed'
   | 'Cancelled'
@@ -221,6 +222,8 @@ export interface ServiceCounterTransaction {
   paymentStatus: PaymentStatus;
   paymentReference?: string;
   amountReceived?: number;
+  amountPaid?: number;
+  balanceDue?: number;
   changeAmount?: number;
   receivedByUid: string;
   receivedByName: string;

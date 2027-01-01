@@ -173,13 +173,15 @@ export const BusinessInfoPage: React.FC = () => {
     setSuccess(null);
     setCleaningUp(true);
     try {
-      const res = await resetOperationalData(profile, canCleanup);
-      await queryClient.invalidateQueries();
-      setCleanupOpen(false);
-      setCleanupConfirmText('');
-      setSuccess(
-        `Operational data cleanup complete. Removed ${res.totalDeleted} record(s) across Work Requests, Work Orders, Approvals, Service Counter Transactions, and Sequence Counters.`,
-      );
+      await useUiStore.getState().withLoading(async () => {
+        const res = await resetOperationalData(profile, canCleanup);
+        await queryClient.invalidateQueries();
+        setCleanupOpen(false);
+        setCleanupConfirmText('');
+        setSuccess(
+          `Operational data cleanup complete. Removed ${res.totalDeleted} record(s) across Work Requests, Work Orders, Approvals, Workflows, Notifications, Logs, and Transactions.`,
+        );
+      }, 'Cleaning up operational data...');
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Failed to clean up operational data.');
     } finally {
@@ -193,13 +195,15 @@ export const BusinessInfoPage: React.FC = () => {
     setSuccess(null);
     setResettingUsers(true);
     try {
-      const res = await resetNonAdminUsers(profile, canCleanup);
-      await queryClient.invalidateQueries({ queryKey: ['users'] });
-      setUserResetOpen(false);
-      setUserResetConfirmText('');
-      setSuccess(
-        `User reset complete. Deleted ${res.deletedUsersCount} user(s); Platform Super Administrator account(s) were preserved.`,
-      );
+      await useUiStore.getState().withLoading(async () => {
+        const res = await resetNonAdminUsers(profile, canCleanup);
+        await queryClient.invalidateQueries({ queryKey: ['users'] });
+        setUserResetOpen(false);
+        setUserResetConfirmText('');
+        setSuccess(
+          `User reset complete. Deleted ${res.deletedUsersCount} user(s); Platform Super Administrator account(s) were preserved.`,
+        );
+      }, 'Resetting non-admin users...');
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Failed to reset users.');
     } finally {
@@ -213,14 +217,16 @@ export const BusinessInfoPage: React.FC = () => {
     setSuccess(null);
     setResettingRoles(true);
     try {
-      const res = await resetNonAdminRoles(profile, canCleanup);
-      await queryClient.invalidateQueries({ queryKey: ['admin-roles'] });
-      await queryClient.invalidateQueries({ queryKey: ['roles-designer'] });
-      setRoleResetOpen(false);
-      setRoleResetConfirmText('');
-      setSuccess(
-        `Role reset complete. Deleted ${res.deletedRolesCount} organization role(s); Platform Super Administrator was preserved.`,
-      );
+      await useUiStore.getState().withLoading(async () => {
+        const res = await resetNonAdminRoles(profile, canCleanup);
+        await queryClient.invalidateQueries({ queryKey: ['admin-roles'] });
+        await queryClient.invalidateQueries({ queryKey: ['roles-designer'] });
+        setRoleResetOpen(false);
+        setRoleResetConfirmText('');
+        setSuccess(
+          `Role reset complete. Deleted ${res.deletedRolesCount} organization role(s); Platform Super Administrator was preserved.`,
+        );
+      }, 'Resetting organization roles...');
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Failed to reset roles.');
     } finally {

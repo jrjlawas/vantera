@@ -14,13 +14,12 @@ import {
   DialogTitle,
   Divider,
   LinearProgress,
-  Step,
-  StepLabel,
-  Stepper,
   Typography,
 } from '@mui/material';
 import { getPublicTrackingInfo } from '@/services/operations/workService';
 import { BrandLogo } from '@/components/common/BrandLogo';
+import { useUiStore } from '@/stores/uiStore';
+import { formatMoney } from '@/utils/currency';
 
 interface PublicServiceItem {
   id: string;
@@ -40,6 +39,17 @@ interface PublicServiceItem {
   logs?: { action: string; actorName: string; note?: string; timestamp: string | null }[];
 }
 
+interface PublicPaymentLog {
+  action: string;
+  paymentStatus: string;
+  paymentMethod?: string;
+  amountPaid?: number;
+  balanceDue?: number;
+  actorName?: string;
+  note?: string;
+  timestamp: string | null;
+}
+
 interface PublicTrackingResponse {
   requestNumber: string;
   maskedCustomerName: string;
@@ -48,6 +58,9 @@ interface PublicTrackingResponse {
   submissionDate: string | null;
   currentStatus: string;
   paymentStatus?: string;
+  totalAmount?: number;
+  amountPaid?: number;
+  balanceDue?: number;
   approvalStatus?: string;
   approvalTag?: string | null;
   workOrderNumber: string | null;
@@ -56,6 +69,7 @@ interface PublicTrackingResponse {
   highlightedWorkOrderNumber?: string | null;
   estimatedCompletion: string | null;
   serviceItems?: PublicServiceItem[];
+  paymentLogs?: PublicPaymentLog[];
   timeline: { status: string; publicNote: string; timestamp: string | null }[];
 }
 
@@ -76,6 +90,8 @@ function resolveStatusColor(
 
 export const PublicTrackingPage: React.FC = () => {
   const { token } = useParams<{ token: string }>();
+  const { businessProfile } = useUiStore();
+  const currency = businessProfile.currency || 'USD';
   const [data, setData] = useState<PublicTrackingResponse | null>(null);
   const [selectedItem, setSelectedItem] = useState<PublicServiceItem | null>(null);
   const [loading, setLoading] = useState(true);
@@ -142,9 +158,9 @@ export const PublicTrackingPage: React.FC = () => {
                         sx={{ mt: 0.25 }}
                         label={data.paymentStatus || 'Unpaid'}
                         color={
-                          data.paymentStatus === 'Paid'
+                          data.paymentStatus === 'Paid' || data.paymentStatus === 'Fully Paid'
                             ? 'success'
-                            : data.paymentStatus === 'Failed' || data.paymentStatus === 'Cancelled'
+                            : data.paymentStatus === 'Unpaid' || data.paymentStatus === 'Failed' || data.paymentStatus === 'Cancelled'
                               ? 'error'
                               : 'warning'
                         }
@@ -157,6 +173,50 @@ export const PublicTrackingPage: React.FC = () => {
                       </Typography>
                     </Box>
                   </Box>
+
+                  {(() => {
+                    const itemsSum = (data.serviceItems ?? []).reduce((s, it) => s + Number((it as { fee?: number }).fee ?? 0), 0);
+                    const total = Number(data.totalAmount ?? itemsSum);
+                    const isFullyPaid = data.paymentStatus === 'Paid' || data.paymentStatus === 'Fully Paid';
+                    const paid = Number(data.amountPaid ?? (isFullyPaid ? total : 0));
+                    const outstanding = Number(data.balanceDue ?? Math.max(0, total - paid));
+                    return (
+                      <Box
+                        sx={{
+                          mt: 2,
+                          p: 1.5,
+                          borderRadius: 1.5,
+                          bgcolor: 'action.hover',
+                          display: 'grid',
+                          gridTemplateColumns: { xs: '1fr', sm: 'repeat(3, 1fr)' },
+                          gap: 1.5,
+                        }}
+                      >
+                        <Box>
+                          <Typography variant="caption" color="text.secondary">Total Price</Typography>
+                          <Typography variant="body1" fontWeight={700}>{formatMoney(total, currency)}</Typography>
+                        </Box>
+                        <Box>
+                          <Typography variant="caption" color="text.secondary">
+                            {data.paymentStatus === 'Partially Paid' ? 'Partially Paid' : 'Amount Paid'}
+                          </Typography>
+                          <Typography variant="body1" fontWeight={700} color="success.main">
+                            {formatMoney(paid, currency)}
+                          </Typography>
+                        </Box>
+                        <Box>
+                          <Typography variant="caption" color="text.secondary">Outstanding Balance</Typography>
+                          <Typography
+                            variant="body1"
+                            fontWeight={700}
+                            color={outstanding > 0 ? 'error.main' : 'text.primary'}
+                          >
+                            {formatMoney(outstanding, currency)}
+                          </Typography>
+                        </Box>
+                      </Box>
+                    );
+                  })()}
 
                   {data.serviceItems && data.serviceItems.length > 0 && (
                     <>
@@ -263,27 +323,68 @@ export const PublicTrackingPage: React.FC = () => {
                   <Divider sx={{ my: 3 }} />
 
                   <Typography variant="subtitle2" fontWeight={700} gutterBottom>
-                    Progress Timeline
+                    Payment Logs ({(data.paymentLogs ?? []).length})
                   </Typography>
-                  <Stepper orientation="vertical" activeStep={(data.timeline ?? []).length}>
-                    {(data.timeline ?? []).map((step, i) => (
-                      <Step key={i} completed>
-                        <StepLabel>
-                          <Typography variant="body2" fontWeight={600}>{step.status}</Typography>
-                          {step.publicNote && (
-                            <Typography variant="caption" color="text.secondary" display="block">
-                              {step.publicNote}
-                            </Typography>
-                          )}
-                          {step.timestamp && (
+                  {(data.paymentLogs ?? []).length === 0 ? (
+                    <Typography variant="body2" color="text.secondary">
+                      No payment logs recorded yet.
+                    </Typography>
+                  ) : (
+                    <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
+                      {[...(data.paymentLogs ?? [])]
+                        .sort(
+                          (a, b) =>
+                            (b.timestamp ? new Date(b.timestamp).getTime() : 0) -
+                            (a.timestamp ? new Date(a.timestamp).getTime() : 0),
+                        )
+                        .map((log, i) => (
+                        <Box key={i} sx={{ p: 1.5, borderRadius: 1.5, border: '1px solid', borderColor: 'divider' }}>
+                          <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 1 }}>
+                            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
+                              <Chip
+                                size="small"
+                                label={log.action}
+                                color={
+                                  log.paymentStatus === 'Paid' || log.paymentStatus === 'Fully Paid'
+                                    ? 'success'
+                                    : log.paymentStatus === 'Unpaid'
+                                      ? 'error'
+                                      : 'warning'
+                                }
+                                variant="outlined"
+                              />
+                              {log.paymentMethod && (
+                                <Typography variant="caption" color="text.secondary">
+                                  {log.paymentMethod}
+                                </Typography>
+                              )}
+                            </Box>
                             <Typography variant="caption" color="text.secondary">
-                              {new Date(step.timestamp).toLocaleString()}
+                              {log.timestamp ? new Date(log.timestamp).toLocaleString() : 'Just now'}
+                            </Typography>
+                          </Box>
+                          <Box sx={{ display: 'flex', gap: 2, flexWrap: 'wrap', mt: 0.75 }}>
+                            {typeof log.amountPaid === 'number' && (
+                              <Typography variant="body2" fontWeight={600}>
+                                Paid: {formatMoney(log.amountPaid, currency)}
+                              </Typography>
+                            )}
+                            {typeof log.balanceDue === 'number' && (
+                              <Typography variant="body2" color="text.secondary">
+                                Balance: {formatMoney(log.balanceDue, currency)}
+                              </Typography>
+                            )}
+                          </Box>
+                          {(log.actorName || log.note) && (
+                            <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 0.5 }}>
+                              {log.actorName ? `By ${log.actorName}` : ''}
+                              {log.note ? `${log.actorName ? ' • ' : ''}${log.note}` : ''}
                             </Typography>
                           )}
-                        </StepLabel>
-                      </Step>
-                    ))}
-                  </Stepper>
+                        </Box>
+                      ))}
+                    </Box>
+                  )}
                 </>
               )
             )}

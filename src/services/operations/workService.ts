@@ -17,6 +17,7 @@ import { UserProfile } from '@/types/auth';
 import { PaymentMethod, PriorityLevel, ServiceRequestItem, WorkOrderStatus } from '@/types/work';
 import { generateRandomToken, generateSequenceNumber, recordAuditLog, sha256Hex } from './auditService';
 import { computeWorkflowProgressPercent, initializeWorkflowInstance } from './workflowEngineService';
+import { closeWorkOrderChannel, ensureWorkOrderChannel } from './workOrderChannelService';
 
 function maskName(name: string): string {
   return name
@@ -131,6 +132,8 @@ export async function submitWorkRequest(
     serviceItems: resolvedItems,
     linkedWorkOrders: [],
     approvalStatus: 'Pending',
+    amountPaid: 0,
+    balanceDue: totalEstCost,
     paymentStatus: 'Unpaid',
     originCounterUserId: actor.uid,
     originCounterUserName: actorName,
@@ -1263,7 +1266,7 @@ export async function createWorkOrder(
   });
 
   // Initialize category-specific operational workflow if published
-  await initializeWorkflowInstance(
+  const initializedInst = await initializeWorkflowInstance(
     {
       recordType: 'workOrder',
       recordId: woRef.id,
@@ -1285,6 +1288,20 @@ export async function createWorkOrder(
     actor,
   ).catch((err) => {
     console.error('WO workflow initialization skipped/failed:', err);
+    return null;
+  });
+
+  // Auto-create Work Order communication channel with all participants & assigned personnel
+  await ensureWorkOrderChannel({
+    workOrderId: woRef.id,
+    workOrderNumber,
+    participantUids: [
+      actor.uid,
+      originCounterUserId,
+      ...(initializedInst?.assignedPersonnelUids ?? []),
+    ],
+    ownerUid: actor.uid,
+    ownerName: `${actor.firstName} ${actor.lastName}`,
   });
 
   return { id: woRef.id, workOrderNumber };
@@ -1336,6 +1353,10 @@ export async function updateWorkOrderExecution(
     targetDisplayName: cur.workOrderNumber,
     description: `Updated Work Order ${cur.workOrderNumber}`,
   });
+
+  if (input.status && ['closed', 'completed', 'completed & closed'].includes(String(input.status).trim().toLowerCase())) {
+    await closeWorkOrderChannel(input.workOrderId, actor);
+  }
 }
 
 export async function createServiceCounterTransaction(
@@ -1368,6 +1389,7 @@ export async function createServiceCounterTransaction(
     serviceFee: number;
     discount: number;
     paymentMethod: PaymentMethod;
+    paymentStatus?: 'Unpaid' | 'Partially Paid' | 'Fully Paid';
     amountReceived?: number;
     paymentReference?: string;
   },
@@ -1384,6 +1406,8 @@ export async function createServiceCounterTransaction(
       workRequestId: ex.linkedWorkRequestId,
       workRequestNumber: ex.linkedWorkRequestNumber,
       totalAmount: ex.totalAmount,
+      amountPaid: ex.amountPaid ?? 0,
+      balanceDue: ex.balanceDue ?? ex.totalAmount,
       changeAmount: ex.changeAmount,
       paymentStatus: ex.paymentStatus,
       publicTrackingToken: '',
@@ -1435,18 +1459,40 @@ export async function createServiceCounterTransaction(
   }
 
   const totalAmount = Math.max(0, Number((input.serviceFee - input.discount).toFixed(2)));
-  let paymentStatus: 'Paid' | 'Pending' | 'Unpaid' = 'Unpaid';
+  let paymentStatus: 'Unpaid' | 'Partially Paid' | 'Fully Paid' = 'Unpaid';
+  let amountPaid = 0;
+  let balanceDue = totalAmount;
   let changeAmount = 0;
 
   if (input.paymentMethod === 'Cash') {
-    if (totalAmount === 0 || (input.amountReceived !== undefined && input.amountReceived >= totalAmount)) {
-      paymentStatus = 'Paid';
-      changeAmount = Number(Math.max(0, (input.amountReceived ?? totalAmount) - totalAmount).toFixed(2));
-    } else if (input.amountReceived && input.amountReceived > 0) {
-      paymentStatus = 'Pending';
+    const received = Math.max(0, Number(input.amountReceived ?? 0));
+    if (totalAmount === 0 || input.paymentStatus === 'Fully Paid' || received >= totalAmount) {
+      paymentStatus = 'Fully Paid';
+      amountPaid = totalAmount;
+      balanceDue = 0;
+      changeAmount = Number(Math.max(0, (received || totalAmount) - totalAmount).toFixed(2));
+    } else if (input.paymentStatus === 'Partially Paid' || (received > 0 && received < totalAmount)) {
+      paymentStatus = 'Partially Paid';
+      amountPaid = Number(Math.min(totalAmount, received).toFixed(2));
+      balanceDue = Number(Math.max(0, totalAmount - amountPaid).toFixed(2));
+    } else {
+      paymentStatus = 'Unpaid';
+      amountPaid = 0;
+      balanceDue = totalAmount;
     }
+  } else if (input.paymentStatus === 'Fully Paid') {
+    paymentStatus = 'Fully Paid';
+    amountPaid = totalAmount;
+    balanceDue = 0;
+  } else if (input.paymentStatus === 'Partially Paid') {
+    const received = Math.max(0, Number(input.amountReceived ?? 0));
+    paymentStatus = 'Partially Paid';
+    amountPaid = Number(Math.min(totalAmount, received).toFixed(2));
+    balanceDue = Number(Math.max(0, totalAmount - amountPaid).toFixed(2));
   } else {
-    paymentStatus = 'Pending';
+    paymentStatus = 'Unpaid';
+    amountPaid = 0;
+    balanceDue = totalAmount;
   }
 
   const transactionNumber = await generateSequenceNumber('serviceCounter', 'CTR', true);
@@ -1480,6 +1526,8 @@ export async function createServiceCounterTransaction(
     serviceItems: resolvedItems,
     linkedWorkOrders: [],
     approvalStatus: 'Pending',
+    amountPaid,
+    balanceDue,
     paymentStatus,
     serviceCounterTransactionId: txRef.id,
     originCounterUserId: actor.uid,
@@ -1512,6 +1560,8 @@ export async function createServiceCounterTransaction(
     paymentStatus,
     paymentReference: input.paymentReference ?? '',
     amountReceived: input.amountReceived ?? 0,
+    amountPaid,
+    balanceDue,
     changeAmount,
     receivedByUid: actor.uid,
     receivedByName: actorName,
@@ -1547,6 +1597,9 @@ export async function createServiceCounterTransaction(
     submissionDate: nowIso,
     currentStatus: 'Submitted',
     paymentStatus,
+    totalAmount,
+    amountPaid,
+    balanceDue,
     approvalStatus: 'Pending',
     workOrderNumber: null,
     workOrderStatus: null,
@@ -1558,6 +1611,22 @@ export async function createServiceCounterTransaction(
       status: 'Submitted',
       workOrderNumber: null,
     })),
+    paymentLogs: [
+      {
+        action:
+          paymentStatus === 'Fully Paid'
+            ? 'Full Payment'
+            : paymentStatus === 'Partially Paid'
+              ? 'Initial Partial Payment'
+              : 'Transaction Created (Unpaid)',
+        paymentStatus,
+        paymentMethod: input.paymentMethod,
+        amountPaid,
+        balanceDue,
+        actorName,
+        timestamp: nowIso,
+      },
+    ],
     timeline: [{ status: 'Submitted', publicNote: 'Counter intake completed', timestamp: nowIso }],
     revoked: false,
     expiresAt: new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString(),
@@ -1588,6 +1657,8 @@ export async function createServiceCounterTransaction(
     workRequestId: wrRef.id,
     workRequestNumber: requestNumber,
     totalAmount,
+    amountPaid,
+    balanceDue,
     changeAmount,
     paymentStatus,
     publicTrackingToken: rawToken,
@@ -1598,6 +1669,7 @@ export async function settleServiceCounterPayment(
   input: {
     transactionId: string;
     paymentMethod: PaymentMethod;
+    paymentStatus?: 'Unpaid' | 'Partially Paid' | 'Fully Paid';
     amountReceived?: number;
     paymentReference?: string;
   },
@@ -1608,8 +1680,8 @@ export async function settleServiceCounterPayment(
   if (!txSnap.exists()) throw new Error('Transaction not found.');
   const tx = txSnap.data()!;
 
-  if (tx.paymentStatus === 'Paid') {
-    throw new Error('This transaction is already marked as Paid.');
+  if (tx.paymentStatus === 'Paid' || tx.paymentStatus === 'Fully Paid') {
+    throw new Error('This transaction is already Fully Paid.');
   }
   if (tx.status && tx.status !== 'Active') {
     throw new Error(`Cannot settle a ${tx.status} transaction.`);
@@ -1625,14 +1697,35 @@ export async function settleServiceCounterPayment(
   }
 
   const totalAmount = Number(tx.totalAmount ?? 0);
+  const previouslyPaid = Number(
+    tx.amountPaid ?? (tx.paymentStatus === 'Partially Paid' ? Number(tx.amountReceived ?? 0) : 0),
+  );
+  const remainingDue = Math.max(0, Number((totalAmount - previouslyPaid).toFixed(2)));
+
   let changeAmount = 0;
+  let newTotalPaid = totalAmount;
+  let nextPaymentStatus: 'Partially Paid' | 'Fully Paid' = 'Fully Paid';
+
   if (input.paymentMethod === 'Cash') {
-    const received = Number(input.amountReceived ?? 0);
-    if (received < totalAmount) {
-      throw new Error(`Cash received (${received.toFixed(2)}) is less than Total Due (${totalAmount.toFixed(2)}).`);
+    const received = Math.max(0, Number(input.amountReceived ?? 0));
+    if (received <= 0) {
+      throw new Error('Payment amount must be greater than zero.');
     }
-    changeAmount = Number(Math.max(0, received - totalAmount).toFixed(2));
+    if (received >= remainingDue) {
+      nextPaymentStatus = 'Fully Paid';
+      newTotalPaid = totalAmount;
+      changeAmount = Number(Math.max(0, received - remainingDue).toFixed(2));
+    } else {
+      nextPaymentStatus = 'Partially Paid';
+      newTotalPaid = Number((previouslyPaid + received).toFixed(2));
+      changeAmount = 0;
+    }
+  } else {
+    nextPaymentStatus = 'Fully Paid';
+    newTotalPaid = totalAmount;
   }
+
+  const newBalanceDue = Math.max(0, Number((totalAmount - newTotalPaid).toFixed(2)));
 
   const wrRef = tx.linkedWorkRequestId ? doc(db, 'workRequests', tx.linkedWorkRequestId) : null;
   const wrSnap = wrRef ? await getDoc(wrRef) : null;
@@ -1643,8 +1736,13 @@ export async function settleServiceCounterPayment(
   const batch = writeBatch(db);
   batch.update(txRef, {
     paymentMethod: input.paymentMethod,
-    paymentStatus: 'Paid',
-    amountReceived: input.paymentMethod === 'Cash' ? Number(input.amountReceived ?? totalAmount) : totalAmount,
+    paymentStatus: nextPaymentStatus,
+    amountReceived:
+      input.paymentMethod === 'Cash'
+        ? Number((previouslyPaid + Number(input.amountReceived ?? remainingDue)).toFixed(2))
+        : totalAmount,
+    amountPaid: newTotalPaid,
+    balanceDue: newBalanceDue,
     changeAmount,
     paymentReference: input.paymentReference ?? tx.paymentReference ?? '',
     settledByUid: actor.uid,
@@ -1655,23 +1753,46 @@ export async function settleServiceCounterPayment(
 
   if (wrRef && tx.linkedWorkRequestId) {
     batch.update(wrRef, {
-      paymentStatus: 'Paid',
+      paymentStatus: nextPaymentStatus,
+      amountPaid: newTotalPaid,
+      balanceDue: newBalanceDue,
       updatedAt: serverTimestamp(),
     });
     batch.set(doc(collection(db, 'workRequestHistory')), {
       workRequestId: tx.linkedWorkRequestId,
       revisionNumber: wrSnap?.data()?.revisionNumber ?? 1,
-      action: 'Payment Settled',
+      action: nextPaymentStatus === 'Fully Paid' ? 'Payment Settled' : 'Partial Payment Recorded',
       actorUid: actor.uid,
       actorName: `${actor.firstName} ${actor.lastName}`,
-      publicNote: `Counter transaction ${tx.transactionNumber ?? input.transactionId} marked as Paid via ${input.paymentMethod}${input.paymentReference ? ` (Ref: ${input.paymentReference})` : ''}.`,
+      publicNote: `Counter transaction ${tx.transactionNumber ?? input.transactionId} marked as ${nextPaymentStatus} via ${input.paymentMethod}${newBalanceDue > 0 ? ` (Balance: ${newBalanceDue.toFixed(2)})` : ''}${input.paymentReference ? ` (Ref: ${input.paymentReference})` : ''}.`,
       timestamp: serverTimestamp(),
     });
   }
 
   if (pubRef && pubSnap?.exists()) {
+    const prevPubLogs = (pubSnap.data()?.paymentLogs ?? []) as Record<string, unknown>[];
+    const paidThisStep =
+      input.paymentMethod === 'Cash'
+        ? Math.min(remainingDue, Math.max(0, Number(input.amountReceived ?? remainingDue)))
+        : remainingDue;
     batch.update(pubRef, {
-      paymentStatus: 'Paid',
+      paymentStatus: nextPaymentStatus,
+      totalAmount,
+      amountPaid: newTotalPaid,
+      balanceDue: newBalanceDue,
+      paymentLogs: [
+        ...prevPubLogs,
+        {
+          action: nextPaymentStatus === 'Fully Paid' ? 'Payment Settled' : 'Partial Payment Recorded',
+          paymentStatus: nextPaymentStatus,
+          paymentMethod: input.paymentMethod,
+          amountPaid: paidThisStep,
+          balanceDue: newBalanceDue,
+          actorName: `${actor.firstName} ${actor.lastName}`,
+          ...(input.paymentReference ? { note: `Ref: ${input.paymentReference}` } : {}),
+          timestamp: new Date().toISOString(),
+        },
+      ],
     });
   }
 
@@ -1681,7 +1802,7 @@ export async function settleServiceCounterPayment(
   paySnap.forEach((pDoc) => {
     batch.update(pDoc.ref, {
       method: input.paymentMethod,
-      status: 'Paid',
+      status: nextPaymentStatus,
       updatedAt: serverTimestamp(),
     });
   });
@@ -1696,9 +1817,9 @@ export async function settleServiceCounterPayment(
     feature: 'Payments',
     targetRecordId: input.transactionId,
     targetDisplayName: tx.transactionNumber,
-    description: `Settled unpaid transaction ${tx.transactionNumber} as Paid (${input.paymentMethod})`,
+    description: `Updated transaction ${tx.transactionNumber} payment status to ${nextPaymentStatus} (${input.paymentMethod})`,
     previousValues: { paymentStatus: tx.paymentStatus },
-    newValues: { paymentStatus: 'Paid', paymentMethod: input.paymentMethod },
+    newValues: { paymentStatus: nextPaymentStatus, paymentMethod: input.paymentMethod, amountPaid: newTotalPaid, balanceDue: newBalanceDue },
   });
 
   return {
@@ -1707,9 +1828,11 @@ export async function settleServiceCounterPayment(
     workRequestNumber: tx.linkedWorkRequestNumber as string,
     customerName: tx.customerName as string,
     totalAmount,
+    amountPaid: newTotalPaid,
+    balanceDue: newBalanceDue,
     changeAmount,
     paymentMethod: input.paymentMethod,
-    paymentStatus: 'Paid',
+    paymentStatus: nextPaymentStatus,
   };
 }
 
@@ -1876,6 +1999,44 @@ export async function regenerateReceiptForRecord(
             },
           ];
 
+    const wrTotal = Number(txData?.totalAmount ?? wr.estimatedCost ?? 0);
+    const wrPayStatus = String(txData?.paymentStatus ?? wr.paymentStatus ?? 'Unpaid');
+    const wrPaid = Number(
+      txData?.amountPaid ??
+        wr.amountPaid ??
+        (wrPayStatus === 'Paid' || wrPayStatus === 'Fully Paid' ? wrTotal : Number(txData?.amountReceived ?? 0)),
+    );
+    const wrBal = Number(txData?.balanceDue ?? wr.balanceDue ?? Math.max(0, wrTotal - wrPaid));
+
+    const wrPaymentLogs = wrLogs
+      .filter((l) => l.action === 'Payment Settled' || l.action === 'Partial Payment Recorded')
+      .map((l) => ({
+        action: l.action,
+        paymentStatus: l.action === 'Payment Settled' ? 'Fully Paid' : 'Partially Paid',
+        paymentMethod: String(txData?.paymentMethod ?? 'Cash'),
+        amountPaid: wrPaid,
+        balanceDue: wrBal,
+        actorName: l.actorName,
+        ...(l.note ? { note: l.note } : {}),
+        timestamp: l.timestamp,
+      }));
+    if (wrPaymentLogs.length === 0 && txData) {
+      wrPaymentLogs.push({
+        action:
+          wrPayStatus === 'Fully Paid' || wrPayStatus === 'Paid'
+            ? 'Full Payment'
+            : wrPayStatus === 'Partially Paid'
+              ? 'Initial Partial Payment'
+              : 'Transaction Created (Unpaid)',
+        paymentStatus: wrPayStatus,
+        paymentMethod: String(txData.paymentMethod ?? 'Cash'),
+        amountPaid: wrPaid,
+        balanceDue: wrBal,
+        actorName: String(txData.receivedByName ?? 'Service Counter'),
+        timestamp: toIsoSafe(txData.createdAt) ?? nowIso,
+      });
+    }
+
     await setDoc(doc(db, 'publicTrackingTokens', tokenHash), {
       workRequestId: wr.id,
       requestNumber: wr.requestNumber,
@@ -1884,7 +2045,10 @@ export async function regenerateReceiptForRecord(
       title: wr.title ?? '',
       submissionDate: nowIso,
       currentStatus: wr.status,
-      paymentStatus: wr.paymentStatus ?? 'Unpaid',
+      paymentStatus: wrPayStatus,
+      totalAmount: wrTotal,
+      amountPaid: wrPaid,
+      balanceDue: wrBal,
       approvalStatus: wr.approvalStatus ?? 'Pending',
       approvalTag: wr.approvalTag ?? null,
       workOrderNumber: wr.linkedWorkOrderNumber ?? null,
@@ -1892,6 +2056,7 @@ export async function regenerateReceiptForRecord(
       estimatedCompletion: null,
       serviceItems: publicServiceItems,
       relatedWorkOrders,
+      paymentLogs: wrPaymentLogs,
       timeline: [{ status: wr.status, publicNote: 'Receipt regenerated', timestamp: nowIso }],
       revoked: false,
       expiresAt: new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString(),
@@ -1917,10 +2082,12 @@ export async function regenerateReceiptForRecord(
       workOrderNumber: wr.linkedWorkOrderNumber || undefined,
       customerName: wr.requesterName ?? 'Customer',
       title: wr.title,
-      totalAmount: Number(txData?.totalAmount ?? wr.estimatedCost ?? 0),
+      totalAmount: wrTotal,
       changeAmount: Number(txData?.changeAmount ?? 0),
+      amountPaid: wrPaid,
+      balanceDue: wrBal,
       paymentMethod: (txData?.paymentMethod as string) || 'N/A',
-      paymentStatus: wr.paymentStatus ?? 'Unpaid',
+      paymentStatus: wrPayStatus,
       trackingUrl: `${window.location.origin}/track/${rawToken}`,
       serviceItems: publicServiceItems,
     };
@@ -2072,6 +2239,49 @@ export async function regenerateReceiptForRecord(
     status: String(w.status ?? 'Open'),
   }));
 
+  let txDataForWo: Record<string, unknown> | null = null;
+  if (parentWr?.serviceCounterTransactionId) {
+    const txSnap = await getDoc(doc(db, 'serviceCounterTransactions', String(parentWr.serviceCounterTransactionId)));
+    if (txSnap.exists()) txDataForWo = txSnap.data();
+  }
+  const woPayTotal = Number(txDataForWo?.totalAmount ?? parentWr?.estimatedCost ?? 0);
+  const woPayStatus = String(txDataForWo?.paymentStatus ?? parentWr?.paymentStatus ?? 'Unpaid');
+  const woPayPaid = Number(
+    txDataForWo?.amountPaid ??
+      parentWr?.amountPaid ??
+      (woPayStatus === 'Paid' || woPayStatus === 'Fully Paid' ? woPayTotal : Number(txDataForWo?.amountReceived ?? 0)),
+  );
+  const woPayBal = Number(txDataForWo?.balanceDue ?? parentWr?.balanceDue ?? Math.max(0, woPayTotal - woPayPaid));
+
+  const woPaymentLogs = wrLogs
+    .filter((l) => l.action === 'Payment Settled' || l.action === 'Partial Payment Recorded')
+    .map((l) => ({
+      action: l.action,
+      paymentStatus: l.action === 'Payment Settled' ? 'Fully Paid' : 'Partially Paid',
+      paymentMethod: String(txDataForWo?.paymentMethod ?? 'Cash'),
+      amountPaid: woPayPaid,
+      balanceDue: woPayBal,
+      actorName: l.actorName,
+      ...(l.note ? { note: l.note } : {}),
+      timestamp: l.timestamp,
+    }));
+  if (woPaymentLogs.length === 0 && txDataForWo) {
+    woPaymentLogs.push({
+      action:
+        woPayStatus === 'Fully Paid' || woPayStatus === 'Paid'
+          ? 'Full Payment'
+          : woPayStatus === 'Partially Paid'
+            ? 'Initial Partial Payment'
+            : 'Transaction Created (Unpaid)',
+      paymentStatus: woPayStatus,
+      paymentMethod: String(txDataForWo.paymentMethod ?? 'Cash'),
+      amountPaid: woPayPaid,
+      balanceDue: woPayBal,
+      actorName: String(txDataForWo.receivedByName ?? 'Service Counter'),
+      timestamp: toIsoSafe(txDataForWo.createdAt) ?? nowIso,
+    });
+  }
+
   await setDoc(doc(db, 'publicTrackingTokens', tokenHash), {
     workRequestId: wo.linkedWorkRequestId || wo.id,
     requestNumber: (parentWr?.requestNumber as string) || wo.linkedWorkRequestNumber || wo.workOrderNumber,
@@ -2080,7 +2290,10 @@ export async function regenerateReceiptForRecord(
     title: (parentWr?.title as string) || wo.title || '',
     submissionDate: nowIso,
     currentStatus: (parentWr?.status as string) || wo.status,
-    paymentStatus: (parentWr?.paymentStatus as string) || 'N/A',
+    paymentStatus: woPayStatus,
+    totalAmount: woPayTotal,
+    amountPaid: woPayPaid,
+    balanceDue: woPayBal,
     approvalStatus: (parentWr?.approvalStatus as string) || 'Approved',
     approvalTag: (parentWr?.approvalTag as string) || null,
     workOrderNumber: wo.workOrderNumber,
@@ -2090,6 +2303,7 @@ export async function regenerateReceiptForRecord(
     estimatedCompletion: wo.targetCompletionDate || null,
     serviceItems: woServiceItems,
     relatedWorkOrders,
+    paymentLogs: woPaymentLogs,
     timeline: [{ status: wo.status, publicNote: `Work Order ${wo.workOrderNumber}`, timestamp: nowIso }],
     revoked: false,
     expiresAt: new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString(),
@@ -2113,9 +2327,11 @@ export async function regenerateReceiptForRecord(
     workOrderNumber: wo.workOrderNumber,
     customerName: 'Internal / Assigned Execution',
     title: wo.title,
-    totalAmount: Number(wo.totalCost ?? 0),
-    paymentMethod: 'Work Order',
-    paymentStatus: wo.status,
+    totalAmount: woPayTotal,
+    amountPaid: woPayPaid,
+    balanceDue: woPayBal,
+    paymentMethod: (txDataForWo?.paymentMethod as string) || 'Work Order',
+    paymentStatus: woPayStatus,
     trackingUrl: `${window.location.origin}/track/${rawToken}`,
     serviceItems: woServiceItems,
   };

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   Alert,
   Box,
@@ -28,16 +28,24 @@ import {
   ArrowDownward,
   ArrowUpward,
   DeleteOutline,
+  Download,
   DragIndicator,
   Edit,
   Policy,
   Settings,
+  Upload,
 } from '@mui/icons-material';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
 import { collection, doc, getDocs, setDoc, updateDoc } from 'firebase/firestore';
 import { db } from '@/services/firebase/config';
 import { recordAuditLog } from '@/services/operations/auditService';
+import {
+  exportCategoryConfigurations,
+  importCategoryConfigurations,
+  parsePortableCategoryFile,
+  PortableCategoryExportFile,
+} from '@/services/operations/categoryPortabilityService';
 import { useAuthStore } from '@/stores/authStore';
 import { useUiStore } from '@/stores/uiStore';
 import { getTerminology } from '@/utils/terminology';
@@ -71,6 +79,7 @@ export const WorkCategoriesPage: React.FC = () => {
   const { businessProfile } = useUiStore();
   const { workCategorySingular, workCategoryPlural } = getTerminology(businessProfile);
   const canManage = hasPermission('work_requests', 'categories', 'Manage');
+  const canExportCategories = hasPermission('work_requests', 'categories', 'Export') || canManage;
 
   const [open, setOpen] = useState(false);
   const [activeTab, setActiveTab] = useState(0);
@@ -101,6 +110,13 @@ export const WorkCategoriesPage: React.FC = () => {
   const [sendChannelNotice, setSendChannelNotice] = useState(false);
   const [slaWarningHours, setSlaWarningHours] = useState(4);
   const [saving, setSaving] = useState(false);
+  const [portError, setPortError] = useState<string | null>(null);
+  const [portSuccess, setPortSuccess] = useState<string | null>(null);
+  const [exporting, setExporting] = useState(false);
+  const [importBundle, setImportBundle] = useState<PortableCategoryExportFile | null>(null);
+  const [importMode, setImportMode] = useState<'overwrite' | 'create_new'>('overwrite');
+  const [importing, setImporting] = useState(false);
+  const importInputRef = useRef<HTMLInputElement | null>(null);
 
   const { data: categories = [] } = useQuery({
     queryKey: ['work-categories'],
@@ -316,6 +332,67 @@ export const WorkCategoriesPage: React.FC = () => {
     );
   };
 
+  const handleExport = async (categoryIds?: string[], fileLabel?: string) => {
+    setPortError(null);
+    setPortSuccess(null);
+    setExporting(true);
+    try {
+      const bundle = await exportCategoryConfigurations(categoryIds);
+      const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      const slug = (fileLabel || 'all-categories')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-|-$/g, '');
+      a.href = url;
+      a.download = `vantera-${slug}-config-${new Date().toISOString().slice(0, 10)}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      setPortSuccess(`Exported ${bundle.items.length} category configuration(s).`);
+    } catch (err: unknown) {
+      setPortError(err instanceof Error ? err.message : 'Failed to export configuration.');
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const handleImportFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setPortError(null);
+    setPortSuccess(null);
+    try {
+      const text = await file.text();
+      const parsed = parsePortableCategoryFile(text);
+      setImportBundle(parsed);
+    } catch (err: unknown) {
+      setPortError(err instanceof Error ? err.message : 'Invalid configuration file.');
+    }
+  };
+
+  const handleConfirmImport = async () => {
+    if (!importBundle || !profile) return;
+    setPortError(null);
+    setImporting(true);
+    try {
+      const res = await importCategoryConfigurations(importBundle, importMode, profile);
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['work-categories'] }),
+        queryClient.invalidateQueries({ queryKey: ['approval-rules'] }),
+        queryClient.invalidateQueries({ queryKey: ['category-statuses'] }),
+        queryClient.invalidateQueries({ queryKey: ['category-workflows'] }),
+      ]);
+      setImportBundle(null);
+      setPortSuccess(`Imported ${res.importedCount} configuration(s): ${res.names.join(', ')}.`);
+    } catch (err: unknown) {
+      setPortError(err instanceof Error ? err.message : 'Failed to import configuration.');
+    } finally {
+      setImporting(false);
+    }
+  };
+
   return (
     <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2.5 }}>
       <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 1.5 }}>
@@ -327,12 +404,43 @@ export const WorkCategoriesPage: React.FC = () => {
             Each {workCategorySingular.toLowerCase()} maintains its own statuses, operational workflow, personnel assignments, and approval hierarchy.
           </Typography>
         </Box>
-        {canManage && (
-          <Button variant="contained" startIcon={<Add />} onClick={openCreate}>
-            Add {workCategorySingular}
-          </Button>
-        )}
+        <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
+          {canExportCategories && (
+            <Button
+              variant="outlined"
+              startIcon={<Download />}
+              disabled={exporting || categories.length === 0}
+              onClick={() => handleExport()}
+            >
+              Export All
+            </Button>
+          )}
+          {canManage && (
+            <>
+              <input
+                ref={importInputRef}
+                type="file"
+                accept=".json,application/json"
+                style={{ display: 'none' }}
+                onChange={handleImportFileSelect}
+              />
+              <Button
+                variant="outlined"
+                startIcon={<Upload />}
+                onClick={() => importInputRef.current?.click()}
+              >
+                Import Config
+              </Button>
+              <Button variant="contained" startIcon={<Add />} onClick={openCreate}>
+                Add {workCategorySingular}
+              </Button>
+            </>
+          )}
+        </Box>
       </Box>
+
+      {portError && <Alert severity="error" onClose={() => setPortError(null)}>{portError}</Alert>}
+      {portSuccess && <Alert severity="success" onClose={() => setPortSuccess(null)}>{portSuccess}</Alert>}
 
       <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: 'repeat(3, 1fr)' }, gap: 2 }}>
         {categories.map((c) => {
@@ -364,6 +472,13 @@ export const WorkCategoriesPage: React.FC = () => {
                       label={c.isActive ? 'Active' : 'Disabled'}
                       color={c.isActive ? 'success' : 'default'}
                     />
+                    {canExportCategories && (
+                      <Tooltip title="Export Configuration">
+                        <IconButton size="small" disabled={exporting} onClick={() => handleExport([c.id], c.name)}>
+                          <Download fontSize="small" />
+                        </IconButton>
+                      </Tooltip>
+                    )}
                     {canManage && (
                       <>
                         <Tooltip title={c.isActive ? 'Disable Category' : 'Enable Category'}>
@@ -852,6 +967,45 @@ export const WorkCategoriesPage: React.FC = () => {
               {saving ? 'Saving...' : editingCategory ? 'Save Configuration' : 'Create & Continue'}
             </Button>
           )}
+        </DialogActions>
+      </Dialog>
+
+      <Dialog open={Boolean(importBundle)} onClose={() => !importing && setImportBundle(null)} maxWidth="sm" fullWidth>
+        <DialogTitle>Import {workCategorySingular} Configuration</DialogTitle>
+        <DialogContent sx={{ display: 'flex', flexDirection: 'column', gap: 2, pt: '12px !important' }}>
+          <Alert severity="info">
+            Ready to import <strong>{importBundle?.items.length ?? 0}</strong> configuration(s). Departments, Teams, and Approvers are matched by ID or name/email in this instance.
+          </Alert>
+          <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1, maxHeight: 220, overflowY: 'auto' }}>
+            {(importBundle?.items ?? []).map((item, idx) => (
+              <Box key={idx} sx={{ p: 1.25, borderRadius: 1.5, border: '1px solid', borderColor: 'divider' }}>
+                <Typography variant="subtitle2" fontWeight={700}>
+                  {item.category.name} {item.category.code ? `(${item.category.code})` : ''}
+                </Typography>
+                <Typography variant="caption" color="text.secondary">
+                  {item.statuses.length} Status(es) • {item.workflowVersions.length} Workflow Version(s) • {item.approvalRules.length} Approval Policy(ies)
+                </Typography>
+              </Box>
+            ))}
+          </Box>
+          <TextField
+            select
+            size="small"
+            label="If matching category exists"
+            value={importMode}
+            onChange={(e) => setImportMode(e.target.value as 'overwrite' | 'create_new')}
+          >
+            <MenuItem value="overwrite">Overwrite existing category statuses, workflow &amp; approval rules</MenuItem>
+            <MenuItem value="create_new">Create as a new imported category</MenuItem>
+          </TextField>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setImportBundle(null)} disabled={importing}>
+            Cancel
+          </Button>
+          <Button variant="contained" onClick={handleConfirmImport} disabled={importing}>
+            {importing ? 'Importing...' : 'Confirm Import'}
+          </Button>
         </DialogActions>
       </Dialog>
     </Box>

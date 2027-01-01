@@ -34,6 +34,7 @@ import {
   WorkflowEvaluationContext,
 } from '@/services/operations/workflowEngineService';
 import { useAuthStore } from '@/stores/authStore';
+import { useUiStore } from '@/stores/uiStore';
 import { UserProfile } from '@/types/auth';
 import {
   DesignSubmission,
@@ -216,21 +217,23 @@ export const WorkflowExecutionPanel: React.FC<Props> = ({
     setError(null);
     setSubmitting(true);
     try {
-      await transitionWorkflowStep(
-        {
-          workflowInstanceId: instance.id,
-          targetStepId,
-          remarks: transitionRemarks || undefined,
-          approvalGranted: evaluationContext.approvalResult === 'Approved',
-        },
-        profile,
-      );
-      setTransitionRemarks('');
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ['workflow-instance', workflowInstanceId, recordId] }),
-        queryClient.invalidateQueries({ queryKey: ['workflow-history', instance.id] }),
-      ]);
-      if (onUpdated) await onUpdated();
+      await useUiStore.getState().withLoading(async () => {
+        await transitionWorkflowStep(
+          {
+            workflowInstanceId: instance.id,
+            targetStepId,
+            remarks: transitionRemarks || undefined,
+            approvalGranted: evaluationContext.approvalResult === 'Approved',
+          },
+          profile,
+        );
+        setTransitionRemarks('');
+        await Promise.all([
+          queryClient.invalidateQueries({ queryKey: ['workflow-instance', workflowInstanceId, recordId] }),
+          queryClient.invalidateQueries({ queryKey: ['workflow-history', instance.id] }),
+        ]);
+        if (onUpdated) await onUpdated();
+      }, 'Updating workflow step...');
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Transition failed.');
     } finally {
@@ -243,28 +246,30 @@ export const WorkflowExecutionPanel: React.FC<Props> = ({
     setSubmitting(true);
     setError(null);
     try {
-      await assignOrReassignWork(
-        {
-          recordType,
-          recordId,
-          recordNumber,
-          categoryId,
-          workflowInstanceId: instance.id,
-          stepId: instance.currentStepId,
-          newPersonnelUids: selectedUsers.map((u) => u.uid),
-          newTeamId: selectedTeamId || undefined,
-          assignmentType: 'Manual',
-          remarks: assignRemarks || undefined,
-        },
-        profile,
-      );
-      setAssignOpen(false);
-      setAssignRemarks('');
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ['workflow-instance', workflowInstanceId, recordId] }),
-        queryClient.invalidateQueries({ queryKey: ['work-assignment', recordId] }),
-      ]);
-      if (onUpdated) await onUpdated();
+      await useUiStore.getState().withLoading(async () => {
+        await assignOrReassignWork(
+          {
+            recordType,
+            recordId,
+            recordNumber,
+            categoryId,
+            workflowInstanceId: instance.id,
+            stepId: instance.currentStepId,
+            newPersonnelUids: selectedUsers.map((u) => u.uid),
+            newTeamId: selectedTeamId || undefined,
+            assignmentType: 'Manual',
+            remarks: assignRemarks || undefined,
+          },
+          profile,
+        );
+        setAssignOpen(false);
+        setAssignRemarks('');
+        await Promise.all([
+          queryClient.invalidateQueries({ queryKey: ['workflow-instance', workflowInstanceId, recordId] }),
+          queryClient.invalidateQueries({ queryKey: ['work-assignment', recordId] }),
+        ]);
+        if (onUpdated) await onUpdated();
+      }, 'Reassigning work order...');
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Reassignment failed.');
     } finally {
@@ -272,14 +277,23 @@ export const WorkflowExecutionPanel: React.FC<Props> = ({
     }
   };
 
+  const currentStep = workflowVersion?.steps?.find((s) => s.id === instance.currentStepId);
+
   const hasDesignStages = Boolean(
     workflowVersion?.steps?.some((s) => s.isDesignStage || s.isDesignReviewStage) || designSubmissions.length > 0,
   );
   const latestSubmission = designSubmissions[0] ?? null;
   const openReviewTask = workflowTasks.find((t) => t.status === 'For Review');
+  const assignedTeamForCurrentStep = instance.assignedTeamId || currentStep?.responsibleTeamId;
+  const isCurrentAssignedPersonnelOrTeam = Boolean(
+    profile &&
+      ((instance.assignedPersonnelUids ?? []).includes(profile.uid) ||
+        (Boolean(profile.teamId) && Boolean(assignedTeamForCurrentStep) && profile.teamId === assignedTeamForCurrentStep)),
+  );
   const canSubmitDesign =
     recordType === 'workOrder' &&
     hasDesignStages &&
+    isCurrentAssignedPersonnelOrTeam &&
     instance.state !== 'Completed' &&
     instance.state !== 'Cancelled' &&
     (!latestSubmission || latestSubmission.status === 'Revision Requested');
@@ -298,28 +312,30 @@ export const WorkflowExecutionPanel: React.FC<Props> = ({
     setSubmitting(true);
     setError(null);
     try {
-      await submitDesignForReview(
-        {
-          workOrderId: recordId,
-          workOrderNumber: recordNumber,
-          workflowInstanceId: instance.id,
-          fileUrl: designFileUrl,
-          fileName: designFileName,
-          remarks: designRemarks,
-        },
-        profile,
-      );
-      setDesignOpen(false);
-      setDesignFileUrl('');
-      setDesignFileName('');
-      setDesignRemarks('');
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ['workflow-instance', workflowInstanceId, recordId] }),
-        queryClient.invalidateQueries({ queryKey: ['workflow-tasks', instance.id] }),
-        queryClient.invalidateQueries({ queryKey: ['design-submissions', recordId] }),
-        queryClient.invalidateQueries({ queryKey: ['workflow-history', instance.id] }),
-      ]);
-      if (onUpdated) await onUpdated();
+      await useUiStore.getState().withLoading(async () => {
+        await submitDesignForReview(
+          {
+            workOrderId: recordId,
+            workOrderNumber: recordNumber,
+            workflowInstanceId: instance.id,
+            fileUrl: designFileUrl,
+            fileName: designFileName,
+            remarks: designRemarks,
+          },
+          profile,
+        );
+        setDesignOpen(false);
+        setDesignFileUrl('');
+        setDesignFileName('');
+        setDesignRemarks('');
+        await Promise.all([
+          queryClient.invalidateQueries({ queryKey: ['workflow-instance', workflowInstanceId, recordId] }),
+          queryClient.invalidateQueries({ queryKey: ['workflow-tasks', instance.id] }),
+          queryClient.invalidateQueries({ queryKey: ['design-submissions', recordId] }),
+          queryClient.invalidateQueries({ queryKey: ['workflow-history', instance.id] }),
+        ]);
+        if (onUpdated) await onUpdated();
+      }, 'Submitting design for review...');
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Design submission failed.');
     } finally {
@@ -332,22 +348,24 @@ export const WorkflowExecutionPanel: React.FC<Props> = ({
     setSubmitting(true);
     setError(null);
     try {
-      await reviewDesignSubmission(
-        {
-          submissionId: latestSubmission.id,
-          decision,
-          remarks: reviewRemarks,
-        },
-        profile,
-      );
-      setReviewRemarks('');
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ['workflow-instance', workflowInstanceId, recordId] }),
-        queryClient.invalidateQueries({ queryKey: ['workflow-tasks', instance.id] }),
-        queryClient.invalidateQueries({ queryKey: ['design-submissions', recordId] }),
-        queryClient.invalidateQueries({ queryKey: ['workflow-history', instance.id] }),
-      ]);
-      if (onUpdated) await onUpdated();
+      await useUiStore.getState().withLoading(async () => {
+        await reviewDesignSubmission(
+          {
+            submissionId: latestSubmission.id,
+            decision,
+            remarks: reviewRemarks,
+          },
+          profile,
+        );
+        setReviewRemarks('');
+        await Promise.all([
+          queryClient.invalidateQueries({ queryKey: ['workflow-instance', workflowInstanceId, recordId] }),
+          queryClient.invalidateQueries({ queryKey: ['workflow-tasks', instance.id] }),
+          queryClient.invalidateQueries({ queryKey: ['design-submissions', recordId] }),
+          queryClient.invalidateQueries({ queryKey: ['workflow-history', instance.id] }),
+        ]);
+        if (onUpdated) await onUpdated();
+      }, decision === 'Approve' ? 'Approving design...' : 'Requesting design revision...');
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Design review action failed.');
     } finally {
@@ -449,7 +467,7 @@ export const WorkflowExecutionPanel: React.FC<Props> = ({
                     startIcon={<CloudUpload />}
                     onClick={() => setDesignOpen(true)}
                   >
-                    {latestSubmission?.status === 'Revision Requested' ? 'Submit Revised Design' : 'Submit Design for Review'}
+                    {latestSubmission?.status === 'Revision Requested' ? 'Submit Revised Design' : 'Submit For Review'}
                   </Button>
                 )}
               </Box>
@@ -569,7 +587,10 @@ export const WorkflowExecutionPanel: React.FC<Props> = ({
           </>
         )}
 
-        {availableTransitions.length > 0 && instance.state !== 'Completed' && instance.state !== 'Cancelled' && (
+        {Boolean(profile?.uid && (instance.assignedPersonnelUids ?? []).includes(profile.uid)) &&
+          availableTransitions.length > 0 &&
+          instance.state !== 'Completed' &&
+          instance.state !== 'Cancelled' && (
           <>
             <Divider />
             <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1.25 }}>

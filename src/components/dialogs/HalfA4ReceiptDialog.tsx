@@ -30,6 +30,8 @@ export interface ReceiptViewData {
   customerName: string;
   title?: string;
   totalAmount: number;
+  amountPaid?: number;
+  balanceDue?: number;
   changeAmount?: number;
   paymentMethod: string;
   paymentStatus: string;
@@ -178,6 +180,38 @@ export const HalfA4ReceiptDialog: React.FC<HalfA4ReceiptDialogProps> = ({ receip
                       {formatMoney(receipt.totalAmount, currency)}
                     </Typography>
                   </Box>
+                  {(() => {
+                    const isFullyPaid =
+                      receipt.paymentStatus === 'Paid' || receipt.paymentStatus === 'Fully Paid';
+                    const paidAmt = Number(receipt.amountPaid ?? (isFullyPaid ? receipt.totalAmount : 0));
+                    const outstandingAmt = Number(
+                      receipt.balanceDue ?? Math.max(0, receipt.totalAmount - paidAmt),
+                    );
+                    return (
+                      <>
+                        <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                          <Typography variant="caption" sx={{ color: '#475569', fontWeight: 600 }}>
+                            {receipt.paymentStatus === 'Partially Paid' ? 'Partially Paid:' : 'Amount Paid:'}
+                          </Typography>
+                          <Typography variant="body2" fontWeight={700} sx={{ color: '#15803D' }}>
+                            {formatMoney(paidAmt, currency)}
+                          </Typography>
+                        </Box>
+                        <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                          <Typography variant="caption" sx={{ color: '#475569', fontWeight: 600 }}>
+                            Outstanding Balance:
+                          </Typography>
+                          <Typography
+                            variant="body2"
+                            fontWeight={700}
+                            sx={{ color: outstandingAmt > 0 ? '#B91C1C' : '#0F1E36' }}
+                          >
+                            {formatMoney(outstandingAmt, currency)}
+                          </Typography>
+                        </Box>
+                      </>
+                    );
+                  })()}
                   {receipt.changeAmount !== undefined && receipt.changeAmount > 0 && (
                     <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                       <Typography variant="caption" sx={{ color: '#64748B' }}>
